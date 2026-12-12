@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#09090b">
+  <meta name="description" content="DON'T PRESS THAT! A chaotic reflex and mind-game party experience.">
+  <title>DON'T PRESS THAT! — Red Alert</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800;900&family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="noise" aria-hidden="true"></div>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="Don't Press That home">
+      <span class="brand-mark">!</span><span>DON'T PRESS <b>THAT</b><small>RED ALERT EDITION</small></span>
+    </a>
+    <div class="top-actions">
+      <span class="status"><i></i> SYSTEM ONLINE</span>
+      <button class="icon-button music-toggle" id="soundToggle" type="button" aria-label="Mute background music" title="Mute background music" data-music-state="ready">
+        <svg class="music-icon music-icon-on" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 17.5V5.2l10-2v12.3"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>
+        <svg class="music-icon music-icon-off" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 17.5V5.2l10-2v12.3"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/><path class="music-slash" d="M3.5 3.5l17 17"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <section id="homeScreen" class="screen home-screen active">
+      <div class="hero-copy">
+        <div class="eyebrow"><span class="eyebrow-line"></span> THE PARTY GAME THAT TESTS YOUR INSTINCTS</div>
+        <h1>THINK<br><span>TWICE.</span><br>CLICK ONCE.</h1>
+        <p class="hero-description">One wrong move. One bad instinct. And you're out.<br>Can you keep your hands under control?</p>
+        <div class="home-actions">
+          <button class="button button-primary" id="soloStart"><span>PLAY SOLO</span><b>→</b></button>
+          <button class="button button-secondary" id="multiStart"><span>PLAY WITH FRIENDS</span><b>＋</b></button>
+        </div>
+        <div class="microcopy"><span class="pulse-dot"></span> NO DOWNLOAD. NO ACCOUNT. JUST CHAOS.</div>
+      </div>
+      <div class="hero-art" aria-label="Warning graphic">
+        <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+        <div class="warning-tape tape-top">CAUTION&nbsp; • &nbsp;BAD DECISIONS AHEAD&nbsp; • &nbsp;CAUTION</div>
+        <div class="hero-button-wrap">
+          <div class="hero-ring"></div>
+          <div class="hero-button">DON'T<br><strong>PRESS</strong><br>THAT</div>
+          <span class="crosshair crosshair-one">＋</span><span class="crosshair crosshair-two">＋</span>
+        </div>
+        <div class="warning-tape tape-bottom">YOUR REFLEXES ARE NOT YOUR FRIEND</div>
+        <div class="side-stamp">DPT<br><span>001</span></div>
+      </div>
+      <div class="bottom-strip">
+        <div><b>01</b><span>READ THE RULE</span></div><div><b>02</b><span>TRUST NOTHING</span></div><div><b>03</b><span>DON'T PANIC</span></div>
+        <span class="version">PHASE 01 / BUILD 0.1.0</span>
+      </div>
+    </section>
+
+    <section id="gameScreen" class="screen game-screen">
+      <div class="game-topline">
+        <button class="text-button" id="backHome">← MAIN MENU</button>
+        <div class="round-label">SOLO TRAINING <span>•</span> RED ALERT</div>
+        <div class="round-count">ROUND <b id="roundNumber">01</b><small>/ 10</small></div>
+      </div>
+      <div class="game-layout">
+        <aside class="game-sidebar">
+          <div class="stat-card"><span class="stat-label">YOUR SCORE</span><strong id="scoreValue">0000</strong><small>POINTS</small></div>
+          <div class="stat-card"><span class="stat-label">LIVES LEFT</span><div class="lives" id="livesDisplay"><i></i><i></i><i></i></div></div>
+          <div class="mini-rule"><span class="mini-rule-icon">!</span><div><b>REMEMBER</b><p>Read carefully. The obvious choice is usually the wrong one.</p></div></div>
+        </aside>
+        <div class="challenge-panel">
+          <div class="challenge-meta"><span id="roundType">ROUND TYPE / FORBIDDEN BUTTON</span><span class="timer" id="timer">10.0</span></div>
+          <div class="timer-track"><div id="timerBar"></div></div>
+          <div class="challenge-content">
+            <div class="round-kicker" id="roundKicker">YOUR FIRST TEST</div>
+            <h2 id="instruction">DO NOT<br><span>PRESS RED.</span></h2>
+            <p id="subInstruction">You have 10 seconds. Make your move.</p>
+            <div id="actionArea" class="action-area"></div>
+            <div id="feedback" class="feedback" aria-live="polite">WAITING FOR YOUR MOVE…</div>
+          </div>
+          <div class="challenge-footer"><span>INSTINCT CHECK <b>ENABLED</b></span><span>DON'T BLINK.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="multiScreen" class="screen multi-screen">
+      <button class="text-button back-link" id="multiBack">← MAIN MENU</button>
+      <div class="multi-wrap">
+        <div class="eyebrow"><span class="eyebrow-line"></span> BRING YOUR PEOPLE. RUIN YOUR FRIENDSHIPS.</div>
+        <h2>PLAY WITH<br><span>YOUR CREW.</span></h2>
+        <p class="multi-intro">Create a room or join one. Multiplayer rooms will connect to the live game server in Phase 2.</p>
+        <div class="room-options">
+          <article class="room-card">
+            <div class="room-icon">＋</div><h3>CREATE A ROOM</h3><p>You're the host. Set the chaos in motion.</p>
+            <label for="hostName">YOUR PLAYER NAME</label><input id="hostName" maxlength="16" placeholder="e.g. ButtonDestroyer">
+            <button class="button button-primary full" id="createRoom">CREATE ROOM <b>→</b></button>
+          </article>
+          <article class="room-card">
+            <div class="room-icon room-icon-alt">⌁</div><h3>JOIN A ROOM</h3><p>Got a code? Get in before it starts.</p>
+            <label for="joinName">YOUR PLAYER NAME</label><input id="joinName" maxlength="16" placeholder="e.g. DefinitelyNotSus">
+            <label for="roomCode">ROOM CODE</label><input id="roomCode" class="code-input" maxlength="6" placeholder="ABC123" autocomplete="off">
+            <button class="button button-secondary full" id="joinRoom">JOIN ROOM <b>→</b></button>
+          </article>
+        </div>
+        <div class="phase-note"><span>◉</span> MULTIPLAYER UI PREVIEW — REAL-TIME ROOMS ARRIVE IN PHASE 2</div>
+      </div>
+      <div id="toast" class="toast" role="status"></div>
+    </section>
+
+    <section id="resultScreen" class="screen result-screen">
+      <div class="result-content">
+        <div class="eyebrow"><span class="eyebrow-line"></span> SESSION COMPLETE</div>
+        <div class="result-stamp">!</div>
+        <h2 id="resultTitle">NOT BAD.</h2>
+        <p id="resultMessage">You survived the chaos. For now.</p>
+        <div class="final-score"><span>FINAL SCORE</span><strong id="finalScore">0000</strong></div>
+        <div class="result-actions"><button class="button button-primary" id="playAgain">PLAY AGAIN <b>↻</b></button><button class="button button-secondary" id="resultHome">MAIN MENU</button></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer"><span>© 2026 DON'T PRESS THAT!</span><span>BUILT FOR BAD DECISIONS.</span><span>PHASE 01 · FRONTEND PROTOTYPE</span></footer>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
