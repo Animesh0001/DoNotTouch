@@ -1,4 +1,5 @@
 // Server configuration, read from environment variables (see .env.example).
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -38,6 +39,11 @@ export function loadConfig(env = process.env) {
     lobbyGraceMs: int(env.LOBBY_GRACE_MS, 30_000),
     hostGraceMs: int(env.HOST_GRACE_MS, 10_000),
     emptyRoomTtlMs: int(env.EMPTY_ROOM_TTL_MS, 120_000),
+    soloStartsPerMinute: int(env.SOLO_STARTS_PER_MINUTE, 30),
+    // Signs solo level-unlock tokens. Without it a random key is used, so unlocks stop being
+    // recognised whenever the server restarts (players then start from level 1 again).
+    unlockSecret: env.UNLOCK_SECRET && env.UNLOCK_SECRET.length >= 16 ? env.UNLOCK_SECRET : randomBytes(32).toString("hex"),
+    unlockSecretEphemeral: !(env.UNLOCK_SECRET && env.UNLOCK_SECRET.length >= 16),
     logLevel: env.LOG_LEVEL || (production ? "info" : "debug")
   };
 }

@@ -4,6 +4,7 @@ export default {
   render(spec, ctx) {
     const btn = ctx.button(spec.initial.color, spec.initial.label, () => ctx.submit({ press: true }));
     btn.classList.add("signal-button");
+    btn.dataset.id = "signal";
     ctx.area.append(btn);
     for (const phase of spec.phases) {
       ctx.at(phase.at, () => {

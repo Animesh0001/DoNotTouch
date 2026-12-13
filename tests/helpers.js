@@ -77,34 +77,29 @@ export async function setupRoom(ctx, guests = 1, { mode = "classic" } = {}) {
 }
 
 /**
- * Builds a correct (or deliberately wrong) answer by reading the server's own answer key.
- * Tests only: real clients never see keys.
+ * Builds a correct (or deliberately wrong) answer from the challenge's own solver and
+ * candidate list, reading the server's answer key. Tests only: real clients never see keys.
+ * Returns answer:null when the right move is to do nothing (restraint rounds).
  */
 export function answerFor(rooms, code, { wrong = false } = {}) {
-  const game = rooms.rooms.get(code).game;
-  const round = game.round;
+  const round = rooms.rooms.get(code).game.round;
   const { key, spec, challenge } = round.generated;
-  const type = challenge.type;
-  let answer;
-  let waitUntil = round.startsAt;
-  if (type === "choice" || type === "opposite") {
-    const ids = spec.buttons.map((b) => b.id);
-    const good = type === "opposite" ? [key.answer] : key.correct;
-    const bad = ids.filter((id) => !good.includes(id));
-    if (!good.length && !wrong) return { answer: null, waitUntil }; // restraint test: do nothing
-    answer = { choice: wrong ? bad[0] : good[0] };
-  } else if (type === "signal") {
-    answer = { press: true };
-    if (!wrong) waitUntil = round.startsAt + key.signalAt + 20;
-  } else if (type === "alerts") {
-    answer = { signal: wrong ? key.fakeIds[0] : key.genuineId };
-    if (!wrong) waitUntil = round.startsAt + key.genuineAt + 20;
-    else waitUntil = round.startsAt + spec.signals.find((s) => s.id === key.fakeIds[0]).at + 5;
-  } else if (type === "sequence") {
-    const seq = [...key.expected];
-    if (wrong) seq[0] = spec.colors.find((c) => c !== seq[0]);
-    waitUntil = round.startsAt + key.inputAt + 20;
-    answer = { sequence: seq, firstInputMs: key.inputAt + 30 };
+  const c = { key, spec };
+  const judge = (x) => challenge.validate({ ...c, submission: x.submission, elapsedMs: x.atMs, clientElapsedMs: x.atMs, latencyMs: 40 });
+  const pick = wrong
+    ? challenge.candidates(c).find((x) => { const v = judge(x); return v.valid && !v.correct; })
+    : challenge.solve(c);
+  if (!pick) return { answer: null, waitUntil: round.startsAt, roundId: round.id };
+  const waitUntil = round.startsAt + pick.atMs + 20;
+  return { answer: pick.submission, waitUntil, roundId: round.id, clientElapsedMs: pick.atMs + 30 };
+}
+
+/** Creates a room with a host plus `guests` players, sets mode/difficulty, all ready. */
+export async function setupMatch(ctx, guests, { mode = "classic", difficulty = "easy" } = {}) {
+  const room = await setupRoom(ctx, guests, { mode });
+  if (difficulty !== "easy") {
+    const res = await request(room.host.socket, "room:difficulty", { difficulty });
+    if (!res.ok) throw new Error(`difficulty failed: ${res.error}`);
   }
-  return { answer, waitUntil, roundId: round.id, clientElapsedMs: Math.max(0, waitUntil - round.startsAt + 10) };
+  return room;
 }

@@ -1,5 +1,6 @@
-// DOM rendering for the lobby, live standings and winner screen. Pure presentation:
+// DOM rendering for the lobby, live standings, winner screen and solo results. Pure presentation:
 // it renders whatever state the server sent, using textContent for every player string.
+import { DIFFICULTIES, getDifficulty } from "../../shared/difficulties.js";
 import { MODES } from "../../shared/modes.js";
 import { ERRORS, initialsOf, START_LIVES } from "../../shared/protocol.js";
 
@@ -35,7 +36,7 @@ const BLOCKER_HINTS = {
 /**
  * @param {object} room   room:state payload
  * @param {string} meId
- * @param {{onKick:(id:string)=>void, onMode:(id:string)=>void}} actions
+ * @param {{onKick:(id:string)=>void, onMode:(id:string)=>void, onDifficulty:(id:string)=>void}} actions
  */
 let renderedIds = new Set();
 
@@ -72,6 +73,22 @@ export function renderLobby(room, meId, actions) {
   for (let i = room.players.length; i < room.maxPlayers; i += 1) {
     list.append(el("li", "player-row empty", "OPEN SLOT"));
   }
+
+  const diffs = $("lobbyDifficulty");
+  diffs.textContent = "";
+  for (const d of Object.values(DIFFICULTIES)) {
+    const selected = room.difficulty === d.id;
+    const pill = el("button", `difficulty-pill diff-${d.id}${selected ? " selected" : ""}`);
+    pill.type = "button";
+    pill.dataset.difficulty = d.id;
+    pill.setAttribute("role", "radio");
+    pill.setAttribute("aria-checked", String(selected));
+    if (!isHost) pill.setAttribute("aria-disabled", "true");
+    pill.append(el("b", "", d.name), el("span", "", `${d.levels} LEVELS · ${d.lives} LIVES · ${d.seconds}S`));
+    pill.addEventListener("click", () => actions.onDifficulty(d.id));
+    diffs.append(pill);
+  }
+  $("difficultyOwner").textContent = isHost ? "YOU PICK" : "HOST PICKS";
 
   const modes = $("modeList");
   modes.textContent = "";
@@ -128,7 +145,7 @@ export function renderStandings(players, roster, meId) {
     const mid = el("div", "opp-mid");
     const name = el("b", "opp-name", p.id === meId ? `${p.name} (YOU)` : p.name);
     const lives = el("span", "opp-lives");
-    for (let i = 0; i < START_LIVES; i += 1) lives.append(el("i", i < p.lives ? "" : "lost"));
+    for (let i = 0; i < (p.maxLives ?? START_LIVES); i += 1) lives.append(el("i", i < p.lives ? "" : "lost"));
     mid.append(name, lives);
     if (p.modifier) mid.append(el("span", "opp-mod", MODIFIER_SHORT[p.modifier] || p.modifier));
     li.append(mid);
@@ -156,7 +173,8 @@ export function renderWinner(summary, roster, meId, { isHost }) {
   const mode = MODES[summary.mode];
   const winners = summary.rankings.filter((r) => summary.winnerIds.includes(r.id));
   const iWon = summary.winnerIds.includes(meId);
-  $("winnerMode").textContent = `MATCH COMPLETE · ${mode.name} · ${summary.rounds} ROUNDS`;
+  const diff = summary.difficulty?.name || "";
+  $("winnerMode").textContent = `MATCH COMPLETE · ${mode.name}${diff ? ` · ${diff}` : ""} · ${summary.rounds} ROUNDS`;
   const title = $("winnerTitle");
   title.textContent = "";
   if (!winners.length) title.append("NOBODY ", el("span", "", "SURVIVED."));
@@ -170,9 +188,10 @@ export function renderWinner(summary, roster, meId, { isHost }) {
 
   const body = $("rankBody");
   body.textContent = "";
-  for (const r of summary.rankings) {
+  summary.rankings.forEach((r, i) => {
     const tr = el("tr", `${r.id === meId ? "me " : ""}${r.rank === 1 && !r.left ? "first" : ""}`);
     tr.append(el("td", "rank", `#${r.rank}`));
+    tr.style.setProperty("--row", String(i));
     const who = el("td", "who");
     who.append(avatar({ ...(roster.get(r.id) || {}), name: r.name }, "small"), el("span", "", r.id === meId ? `${r.name} (YOU)` : r.name));
     tr.append(who);
@@ -183,8 +202,50 @@ export function renderWinner(summary, roster, meId, { isHost }) {
     if (r.bestReactionMs != null) status += ` · BEST ${r.bestReactionMs}MS`;
     tr.append(el("td", "status", status));
     body.append(tr);
-  }
+  });
+  // Restart the winner reveal animation.
+  const wrap = document.querySelector(".winner-wrap");
+  wrap?.classList.remove("reveal");
+  void wrap?.offsetWidth;
+  wrap?.classList.add("reveal");
   $("mpPlayAgain").textContent = "";
   $("mpPlayAgain").append(isHost ? "PLAY AGAIN " : "READY FOR ANOTHER ", el("b", "", "↻"));
-  $("winnerHint").textContent = isHost ? "PLAY AGAIN restarts with the same mode as soon as everyone's ready." : "The host decides when the next match starts.";
+  $("winnerHint").textContent = isHost ? "PLAY AGAIN restarts with the same mode and difficulty as soon as everyone's ready." : "The host decides when the next match starts.";
+}
+
+// ---------- solo results ----------
+
+/**
+ * @param {object} summary  game:over payload of a solo run
+ * @param {string} meId
+ * @param {{practice:boolean, progress:Record<string,number>}} o
+ */
+export function renderSoloResult(summary, meId, { practice, progress }) {
+  const me = summary.rankings.find((r) => r.id === meId) || summary.rankings[0] || { score: 0, correct: 0, mistakes: 0, lives: 0 };
+  const d = getDifficulty(summary.difficulty?.id || "easy");
+  const reached = summary.completed ? summary.totalLevels : Math.max(0, summary.rounds);
+  $("resultEyebrow").textContent = practice ? `PRACTICE COMPLETE · ${d.name}` : `RUN COMPLETE · ${d.name}`;
+  $("finalScore").textContent = String(me.score).padStart(4, "0");
+  $("statCleared").textContent = practice ? (me.correct ? "✓" : "✗") : `${reached}/${summary.totalLevels}`;
+  $("statClearedLabel").textContent = practice ? "PRACTICE LEVEL" : "LEVELS REACHED";
+  $("statCorrect").textContent = String(me.correct);
+  $("statMistakes").textContent = String(me.mistakes);
+  const out = me.lives <= 0;
+  const perfect = !out && me.mistakes === 0;
+  $("resultTitle").textContent = practice
+    ? (me.correct ? "NAILED IT." : "NOT QUITE.")
+    : out ? "GAME OVER." : perfect ? "FLAWLESS." : "YOU SURVIVED.";
+  const unlocked = progress?.[d.id] || 1;
+  $("resultMessage").textContent = practice
+    ? "Practice runs don't unlock anything. Play the full set to reach more levels."
+    : out
+      ? `The buttons won this time. You've unlocked ${unlocked} of ${d.levels} ${d.short} levels for practice.`
+      : `All ${d.levels} ${d.short} levels survived${perfect ? " without a single mistake" : ""}. Think you can do better?`;
+  const stamp = $("resultStamp");
+  stamp.textContent = out ? "✗" : perfect ? "★" : "!";
+  stamp.classList.toggle("won", !out);
+  const content = document.querySelector(".result-content");
+  content?.classList.remove("reveal");
+  void content?.offsetWidth;
+  content?.classList.add("reveal");
 }

@@ -9,6 +9,10 @@ if (config.production && config.corsOrigins.length === 0) {
   log("warn", "CORS_ORIGINS is not set: browsers on other origins will be refused. Set it to your Vercel URL.");
 }
 
+if (config.unlockSecretEphemeral) {
+  log(config.production ? "warn" : "info", "UNLOCK_SECRET is not set (or shorter than 16 chars): solo level unlocks reset whenever the server restarts.");
+}
+
 const server = createGameServer({ config, log });
 const address = await server.listen();
 log("info", `DON'T PRESS THAT! server listening on ${address.address}:${address.port}`, {

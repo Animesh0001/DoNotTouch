@@ -1,4 +1,4 @@
-// Game-screen presentation shared by solo and multiplayer: level strip, progress bar,
+// Game-screen presentation for solo and multiplayer runs (both server-driven): level strip, progress bar,
 // instruction text, score/lives, feedback, transition overlay, stamps and the event feed.
 // No game rules live here.
 import { START_LIVES } from "../../shared/protocol.js";
@@ -31,13 +31,13 @@ export function setSidebarMode(multi) {
  */
 export function setLevel(level, index, total) {
   $("roundNumber").textContent = pad(level.number);
-  $("roundTotal").textContent = level.overtime ? " OT" : "/ 15";
+  $("roundTotal").textContent = level.overtime ? " OT" : level.count ? `/ ${pad(level.count)}` : "";
   $("roundCountLabel").textContent = "LEVEL";
   const badge = $("tierBadge");
   badge.dataset.tier = level.tier;
   badge.textContent = level.tierLabel;
   $("levelName").textContent = level.overtime ? `${level.name} · OVERTIME` : level.name;
-  const shown = total ?? Math.max(15, index + 1);
+  const shown = total ?? index + 1;
   $("levelProgressText").textContent = total ? `${pad(index + 1)} / ${pad(total)}` : `ROUND ${pad(index + 1)}`;
   const bar = $("levelProgress");
   bar.setAttribute("aria-valuenow", String(index + 1));
@@ -85,15 +85,32 @@ export function setScore(score) {
   $("scoreValue").textContent = String(score).padStart(4, "0");
 }
 
-export function setLives(lives, max = START_LIVES) {
+let shownLives = null;
+
+/** Draws the lives; a life lost since the last call gets a break animation. */
+export function setLives(lives, max = START_LIVES, { animate = true } = {}) {
   const el = $("livesDisplay");
   el.textContent = "";
   for (let i = 0; i < max; i += 1) {
     const d = document.createElement("i");
-    if (i >= lives) d.className = "lost";
+    if (i >= lives) d.className = animate && shownLives !== null && i < shownLives ? "lost just-lost" : "lost";
     el.append(d);
   }
   el.setAttribute("aria-label", `${lives} of ${max} lives left`);
+  el.dataset.lives = String(lives);
+  shownLives = lives;
+}
+
+export function resetLives() {
+  shownLives = null;
+}
+
+/** Brief red pulse over the challenge panel when a life is lost. */
+export function loseLifeFlash() {
+  const p = panel();
+  p.classList.remove("life-lost");
+  void p.offsetWidth;
+  p.classList.add("life-lost");
 }
 
 export function feedback(message, kind = "") {
@@ -227,5 +244,6 @@ export function resetBoard() {
   $("actionArea").textContent = "";
   chaosLayer().textContent = "";
   chaosLayer().className = "chaos-layer";
-  panel().classList.remove("mod-static", "shake");
+  panel().classList.remove("mod-static", "shake", "life-lost");
+  resetLives();
 }

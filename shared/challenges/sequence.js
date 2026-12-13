@@ -3,7 +3,7 @@
 // Final Chaos adds a forwards/backwards rule with tricky wording, a GO gate with decoys
 // (pressing before the green GO is a mistake) and visual distractions.
 import { pick, randInt } from "../rng.js";
-import { COLOR_IDS, COLOR_NAMES, clientElapsedOr, EARLY_TOLERANCE_MS, invalid, textBlock, verdict } from "./common.js";
+import { COLOR_IDS, COLOR_NAMES, clientElapsedOr, EARLY_TOLERANCE_MS, invalid, MIN_ANSWER_WINDOW_MS, textBlock, verdict } from "./common.js";
 
 const FORWARD_RULES = [
   ["ENTER IT", "IN ORDER."],
@@ -29,15 +29,19 @@ function makeSequence(rng, length) {
 export default {
   type: "sequence",
 
-  generate({ level, rng, difficulty = 0 }) {
+  generate({ level, rng, difficulty = 0, timeLimitMs }) {
     const p = level.params;
-    const length = p.length + Math.min(3, Math.floor(difficulty / (p.gate ? 2 : 1)));
+    const length = p.length + Math.min(2, Math.floor(difficulty / (p.gate ? 2 : 1)));
     const sequence = makeSequence(rng, length);
-    const showAt = 800;
-    const stepMs = p.stepMs;
+    const showAt = 700;
+    // Leave room to enter the sequence: ~550 ms per press plus the minimum window.
+    const inputNeed = MIN_ANSWER_WINDOW_MS + length * 550;
+    const gateMax = p.gate ? 2000 : 0;
+    const maxStep = Math.floor((timeLimitMs - inputNeed - gateMax - showAt - 250) / length);
+    const stepMs = Math.max(380, Math.min(p.stepMs, maxStep));
     const hideAt = showAt + length * stepMs + 250;
-    let direction = "forward";
-    let rule = { title: "REPEAT IT", highlight: "IN ORDER." };
+    let direction = p.direction === "backward" ? "backward" : "forward";
+    let rule = direction === "backward" ? { title: "REPEAT IT", highlight: "BACKWARDS." } : { title: "REPEAT IT", highlight: "IN ORDER." };
     let gate = null;
     const distractions = [];
 
@@ -45,7 +49,7 @@ export default {
       direction = rng() < 0.5 ? "forward" : "backward";
       const [title, highlight] = pick(rng, direction === "forward" ? FORWARD_RULES : BACKWARD_RULES);
       rule = { title, highlight };
-      const signalAt = hideAt + randInt(rng, 1500, 2700);
+      const signalAt = hideAt + randInt(rng, 1100, gateMax);
       const decoys = [];
       const decoyCount = randInt(rng, 1, 2);
       for (let i = 0; i < decoyCount; i += 1) {
@@ -63,7 +67,7 @@ export default {
     return {
       spec: { ui: "sequence", text: textBlock(level), colors: COLOR_IDS, sequence, showAt, stepMs, hideAt, rule, gate, distractions },
       key: { expected, direction, inputAt, gated: Boolean(gate) },
-      durationMs: inputAt + p.inputBaseMs + length * 900,
+      durationMs: timeLimitMs,
       minWindowMs: inputAt
     };
   },
@@ -90,5 +94,19 @@ export default {
 
   solution({ key }) {
     return key.expected.map((c) => COLOR_NAMES[c]).join(" → ");
+  },
+
+  solve({ key }) {
+    return { submission: { sequence: [...key.expected], firstInputMs: key.inputAt + 50 }, atMs: key.inputAt + 400 };
+  },
+
+  candidates({ key, spec }) {
+    const wrong = [...key.expected];
+    wrong[wrong.length - 1] = spec.colors.find((c) => c !== wrong[wrong.length - 1] && c !== wrong[wrong.length - 2]);
+    return [
+      { submission: { sequence: [...key.expected], firstInputMs: key.inputAt + 50 }, atMs: key.inputAt + 400 },
+      { submission: { sequence: wrong, firstInputMs: key.inputAt + 50 }, atMs: key.inputAt + 400 },
+      { submission: { sequence: [...key.expected], firstInputMs: Math.max(0, key.inputAt - 300) }, atMs: Math.max(0, key.inputAt - 250) }
+    ];
   }
 };

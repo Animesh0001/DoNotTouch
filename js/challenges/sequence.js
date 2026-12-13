@@ -31,6 +31,7 @@ export default {
     for (const color of spec.colors) {
       const pad = ctx.button(color, color.toUpperCase(), () => press(color));
       pad.classList.add("seq-pad");
+      pad.dataset.color = color;
       pad.disabled = true;
       padEls.set(color, pad);
       pads.append(pad);

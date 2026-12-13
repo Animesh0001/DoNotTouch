@@ -7,6 +7,7 @@ export const ROOM_CODE_LENGTH = 6;
 // No 0/O or 1/I/L so codes are easy to read aloud.
 export const ROOM_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 export const ROOM_CODE_PATTERN = /^[A-Z0-9]{6}$/;
+// Lives now depend on the difficulty (shared/difficulties.js); kept for display fallbacks.
 export const START_LIVES = 3;
 
 export const AVATAR_COLORS = ["#ff3038", "#3895ef", "#31d78a", "#f4d14b", "#b06bff", "#ff8a3d", "#2fd6d6", "#ff5fb0"];
@@ -24,6 +25,9 @@ export const ERRORS = {
   NOT_ENOUGH_PLAYERS: "YOU NEED AT LEAST 2 CONNECTED PLAYERS.",
   NOT_READY: "WAITING FOR EVERYONE TO READY UP.",
   INVALID_MODE: "UNKNOWN GAME MODE.",
+  INVALID_DIFFICULTY: "UNKNOWN DIFFICULTY.",
+  LEVEL_LOCKED: "THAT LEVEL IS STILL LOCKED. REACH IT IN A FULL RUN FIRST.",
+  NO_SERVER: "CAN'T REACH THE GAME SERVER. CHECK YOUR CONNECTION AND TRY AGAIN.",
   INVALID_PLAYER: "THAT PLAYER IS NOT IN THE ROOM.",
   NOT_IN_ROOM: "YOU ARE NOT IN A ROOM.",
   ALREADY_IN_ROOM: "LEAVE YOUR CURRENT ROOM FIRST.",

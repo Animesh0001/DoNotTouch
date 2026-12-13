@@ -15,6 +15,7 @@ export function clientIp(socket, trustProxy) {
 export function attachSocketHandlers(io, { rooms, config, log }) {
   const connections = new ConnectionCounter(config.maxConnectionsPerIp);
   const roomCreates = new KeyedLimiter({ capacity: config.roomCreatesPerMinute, refillPerSecond: config.roomCreatesPerMinute / 60 });
+  const soloStarts = new KeyedLimiter({ capacity: config.soloStartsPerMinute, refillPerSecond: config.soloStartsPerMinute / 60 });
 
   // Reject connections from an IP that already holds too many sockets.
   io.use((socket, next) => {
@@ -66,6 +67,11 @@ export function attachSocketHandlers(io, { rooms, config, log }) {
     on("room:leave", () => rooms.leave(socket));
     on("room:ready", (d) => rooms.setReady(socket, d));
     on("room:mode", (d) => rooms.setMode(socket, d));
+    on("room:difficulty", (d) => rooms.setDifficulty(socket, d));
+    on("solo:start", (d) => {
+      if (!soloStarts.take(socket.data.ip)) return { ok: false, error: "RATE_LIMITED" };
+      return rooms.soloStart(socket, d);
+    }, { cost: 2 });
     on("room:kick", (d) => rooms.kick(socket, d));
     on("room:start", () => rooms.start(socket), { cost: 2 });
     on("game:answer", (d) => rooms.answer(socket, d));

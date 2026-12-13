@@ -41,7 +41,7 @@
           <button class="button button-primary" id="soloStart"><span>PLAY SOLO</span><b>→</b></button>
           <button class="button button-secondary" id="multiStart"><span>PLAY WITH FRIENDS</span><b>＋</b></button>
         </div>
-        <div class="microcopy"><span class="pulse-dot"></span> NO DOWNLOAD. NO ACCOUNT. JUST CHAOS.</div>
+        <div class="microcopy"><span class="pulse-dot"></span> NO DOWNLOAD. NO ACCOUNT. THREE WAYS TO SUFFER.</div>
       </div>
       <div class="hero-art" aria-label="Warning graphic">
         <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
@@ -56,7 +56,25 @@
       </div>
       <div class="bottom-strip">
         <div><b>01</b><span>READ THE RULE</span></div><div><b>02</b><span>TRUST NOTHING</span></div><div><b>03</b><span>DON'T PANIC</span></div>
-        <span class="version">PHASE 02 / BUILD 0.2.0</span>
+        <span class="version">PHASE 03 / BUILD 0.3.0</span>
+      </div>
+    </section>
+
+    <section id="difficultyScreen" class="screen difficulty-screen" aria-labelledby="difficultyHeading">
+      <button class="text-button back-link" id="difficultyBack" type="button">← MAIN MENU</button>
+      <div class="difficulty-wrap">
+        <div class="eyebrow"><span class="eyebrow-line"></span> SOLO RUN · CHOOSE YOUR PAIN</div>
+        <h2 id="difficultyHeading">PICK YOUR <span>DIFFICULTY.</span></h2>
+        <div class="difficulty-grid" id="difficultyGrid" role="radiogroup" aria-label="Difficulty"></div>
+        <div class="level-select" id="levelSelect">
+          <div class="lobby-section-head"><span class="lobby-label">PRACTISE A LEVEL</span><b id="levelSelectInfo">1 / 10 UNLOCKED</b></div>
+          <div class="level-grid" id="levelGrid"></div>
+          <p class="level-note">Full runs always start at level 1. Levels you reach in a full run unlock here for practice.</p>
+        </div>
+        <div class="difficulty-actions">
+          <button class="button button-primary" id="difficultyStart" type="button"><span>START FULL RUN</span><b>→</b></button>
+        </div>
+        <p class="phase-note"><span>◉</span> <b id="soloServerNote">EVERY ANSWER IS CHECKED BY THE GAME SERVER</b></p>
       </div>
     </section>
 
@@ -64,19 +82,19 @@
       <div class="game-topline">
         <button class="text-button" id="backHome">← MAIN MENU</button>
         <div class="round-label" id="roundLabel">SOLO TRAINING <span>•</span> RED ALERT</div>
-        <div class="round-count"><span id="roundCountLabel">LEVEL</span> <b id="roundNumber">01</b><small id="roundTotal">/ 15</small></div>
+        <div class="round-count"><span id="roundCountLabel">LEVEL</span> <b id="roundNumber">01</b><small id="roundTotal">/ 10</small></div>
       </div>
       <div class="level-strip">
         <span class="tier-badge" id="tierBadge" data-tier="easy">EASY</span>
         <span class="level-name" id="levelName">FORBIDDEN BUTTON</span>
-        <div class="level-progress" id="levelProgress" role="progressbar" aria-label="Level progress" aria-valuemin="0" aria-valuemax="15" aria-valuenow="1"></div>
-        <span class="level-progress-text" id="levelProgressText">01 / 15</span>
+        <div class="level-progress" id="levelProgress" role="progressbar" aria-label="Level progress" aria-valuemin="0" aria-valuemax="10" aria-valuenow="1"></div>
+        <span class="level-progress-text" id="levelProgressText">01 / 10</span>
       </div>
       <div class="game-layout">
         <aside class="game-sidebar">
           <div class="stat-card"><span class="stat-label">YOUR SCORE</span><strong id="scoreValue">0000</strong><small>POINTS</small></div>
           <div class="stat-card"><span class="stat-label">LIVES LEFT</span><div class="lives" id="livesDisplay"><i></i><i></i><i></i></div></div>
-          <div class="mini-rule" id="miniRule"><span class="mini-rule-icon">!</span><div><b>REMEMBER</b><p>Read carefully. The obvious choice is usually the wrong one.</p></div></div>
+          <div class="mini-rule" id="miniRule"><span class="mini-rule-icon">!</span><div><b>REMEMBER</b><p>Every rule means exactly what it says. The obvious choice is usually the trap.</p></div></div>
           <div class="opponents-card" id="opponentsCard" hidden>
             <span class="stat-label">STANDINGS <b id="answeredCount"></b></span>
             <ol class="opponents" id="opponents"></ol>
@@ -155,6 +173,8 @@
             <ul class="player-list" id="playerList"></ul>
           </div>
           <div class="lobby-side">
+            <div class="lobby-section-head"><span class="lobby-label">DIFFICULTY</span><b id="difficultyOwner">HOST PICKS</b></div>
+            <div class="difficulty-pills" id="lobbyDifficulty" role="radiogroup" aria-label="Difficulty"></div>
             <div class="lobby-section-head"><span class="lobby-label">GAME MODE</span><b id="modeOwner">HOST PICKS</b></div>
             <div class="mode-list" id="modeList" role="radiogroup" aria-label="Game mode"></div>
             <div class="lobby-actions">
@@ -186,19 +206,19 @@
 
     <section id="resultScreen" class="screen result-screen">
       <div class="result-content">
-        <div class="eyebrow"><span class="eyebrow-line"></span> SESSION COMPLETE</div>
-        <div class="result-stamp">!</div>
+        <div class="eyebrow"><span class="eyebrow-line"></span> <span id="resultEyebrow">RUN COMPLETE</span></div>
+        <div class="result-stamp" id="resultStamp">!</div>
         <h2 id="resultTitle">NOT BAD.</h2>
         <p id="resultMessage">You survived the chaos. For now.</p>
         <div class="final-score"><span>FINAL SCORE</span><strong id="finalScore">0000</strong></div>
-        <div class="result-stats"><div><b id="statCleared">0</b><span>LEVELS CLEARED</span></div><div><b id="statCorrect">0</b><span>CORRECT</span></div><div><b id="statMistakes">0</b><span>MISTAKES</span></div></div>
-        <div class="result-actions"><button class="button button-primary" id="playAgain">PLAY AGAIN <b>↻</b></button><button class="button button-secondary" id="resultHome">MAIN MENU</button></div>
+        <div class="result-stats"><div><b id="statCleared">0</b><span id="statClearedLabel">LEVELS REACHED</span></div><div><b id="statCorrect">0</b><span>CORRECT</span></div><div><b id="statMistakes">0</b><span>MISTAKES</span></div></div>
+        <div class="result-actions"><button class="button button-primary" id="playAgain" type="button">PLAY AGAIN <b>↻</b></button><button class="button button-secondary" id="resultDifficulty" type="button">CHANGE DIFFICULTY</button><button class="button button-secondary" id="resultHome" type="button">MAIN MENU</button></div>
       </div>
     </section>
   </main>
   <div id="toast" class="toast" role="status"></div>
 
-  <footer class="site-footer"><span>© 2026 DON'T PRESS THAT!</span><span>BUILT FOR BAD DECISIONS.</span><span>PHASE 02 · LIVE MULTIPLAYER</span></footer>
+  <footer class="site-footer"><span>© 2026 DON'T PRESS THAT!</span><span>BUILT FOR BAD DECISIONS.</span><span>PHASE 03 · 3 DIFFICULTIES</span></footer>
   <script src="js/env.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>

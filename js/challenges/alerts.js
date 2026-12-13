@@ -19,6 +19,7 @@ export default {
         if (s.until !== null && ctx.elapsed() >= s.until) return;
         tile = ctx.button(s.color, s.label, () => ctx.submit({ signal: s.id }));
         tile.classList.add("alert-tile");
+        tile.dataset.id = s.id;
         cells[s.cell].append(tile);
         ctx.sfx.signal();
       });

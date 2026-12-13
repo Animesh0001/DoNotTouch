@@ -1,7 +1,7 @@
 // Level 14 — Fake Alert. Warning tiles pop up across a 3x3 grid at random times and places.
 // Exactly one is genuine: a RED tile reading "ALERT". Every other combination is fake.
 import { pick, randInt, randomId, shuffle } from "../rng.js";
-import { invalid, isEarly, textBlock, verdict } from "./common.js";
+import { invalid, isEarly, latestOpen, textBlock, verdict } from "./common.js";
 
 const GRID = 3;
 const FAKES = [
@@ -17,9 +17,10 @@ const GENUINE = { color: "red", label: "ALERT" };
 export default {
   type: "alerts",
 
-  generate({ level, rng, difficulty = 0 }) {
+  generate({ level, rng, difficulty = 0, timeLimitMs }) {
     const cells = GRID * GRID;
-    const genuineAt = randInt(rng, 2200, 4600 + Math.min(1200, difficulty * 300));
+    const latest = latestOpen(timeLimitMs) - 500;
+    const genuineAt = randInt(rng, Math.min(2200, latest), Math.min(latest, 4600 + Math.min(1200, difficulty * 300)));
     const genuineCell = randInt(rng, 0, cells - 1);
     const signals = [];
     const fakeCount = randInt(rng, 4, 6) + Math.min(3, difficulty);
@@ -41,7 +42,7 @@ export default {
     return {
       spec: { ui: "alerts", text: textBlock(level), grid: GRID, signals },
       key: { genuineId, genuineAt, fakeIds: signals.filter((s) => s.id !== genuineId).map((s) => s.id) },
-      durationMs: genuineAt + (level.params.windowMs || 4200),
+      durationMs: timeLimitMs,
       minWindowMs: genuineAt
     };
   },
@@ -63,5 +64,13 @@ export default {
 
   solution() {
     return "ONLY THE RED TILE READING ALERT";
+  },
+
+  solve({ key }) {
+    return { submission: { signal: key.genuineId }, atMs: key.genuineAt + 150 };
+  },
+
+  candidates({ key, spec }) {
+    return spec.signals.map((s) => ({ submission: { signal: s.id }, atMs: s.id === key.genuineId ? key.genuineAt + 150 : s.at + 20 }));
   }
 };

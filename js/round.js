@@ -1,6 +1,6 @@
 // Runs one round on screen: renders the challenge spec, drives the synchronised timer,
 // applies the player's Chaos modifier visuals and forwards the raw answer to whoever
-// judges it (the local solo engine or the server). It never decides correctness.
+// judges it (always the server). It never decides correctness.
 import { FAKE_ORDERS } from "../shared/modifiers.js";
 import { seededRng } from "../shared/rng.js";
 import { getRenderer } from "./challenges/index.js";
@@ -11,8 +11,8 @@ const COLOR_CLASSES = ["red", "blue", "green", "yellow"];
 
 /**
  * @param {object} o
- * @param {{roundId:string, spec:object, startsAt:number, deadline:number, modifier?:object|null}} o.round
- *        startsAt / deadline are on the `clock` timeline (server time in multiplayer).
+ * @param {{roundId:string, spec:object, startsAt:number, deadline:number, answerAt?:number, modifier?:object|null}} o.round
+ *        startsAt / answerAt / deadline are on the `clock` timeline (server time).
  * @param {() => number} o.clock
  * @param {boolean} [o.interactive]
  * @param {(answer:object, clientElapsedMs:number) => Promise<object|null>|object|null} o.onSubmit
@@ -27,6 +27,8 @@ export function runRound({ round, clock, interactive = true, onSubmit, onExpire 
   let destroyed = false;
   let lastTickSecond = null;
   const totalMs = Math.max(1, round.deadline - round.startsAt);
+  // Before this moment the player may be memorising something: chaos visuals wait for it.
+  const openMs = Math.max(0, Number.isFinite(round.answerAt) ? round.answerAt - round.startsAt : 0);
   const elapsed = () => clock() - round.startsAt;
 
   area.textContent = "";
@@ -121,12 +123,14 @@ export function runRound({ round, clock, interactive = true, onSubmit, onExpire 
       noise.className = "chaos-static";
       hud.chaosLayer().append(noise);
       const glitchEvery = 900 + Math.floor(rng() * 700);
-      for (let t = 600; t < totalMs; t += glitchEvery) ctx.at(t, () => ctx.distract({ kind: rng() < 0.5 ? "shake" : "flash" }), { skipIfPast: true });
+      for (let t = Math.max(600, openMs + 300); t < totalMs; t += glitchEvery) ctx.at(t, () => ctx.distract({ kind: rng() < 0.5 ? "shake" : "flash" }), { skipIfPast: true });
     }
     if (modifier.id === "fake") {
-      const at = Math.round(totalMs * (0.12 + rng() * 0.4));
+      const earliest = Math.max(Math.round(totalMs * 0.12), openMs + 200);
+      const latest = totalMs - 2200;
+      const at = Math.round(earliest + rng() * Math.max(0, Math.min(totalMs * 0.4, latest - earliest)));
       const text = FAKE_ORDERS[Math.floor(rng() * FAKE_ORDERS.length)];
-      ctx.at(at, () => {
+      if (at <= latest) ctx.at(at, () => {
         const banner = document.createElement("div");
         banner.className = "chaos-order";
         const tag = document.createElement("small");
@@ -142,6 +146,19 @@ export function runRound({ round, clock, interactive = true, onSubmit, onExpire 
   }
 
   // ---------- render ----------
+  if (spec.banner) {
+    // Information to carry into a later round (e.g. the Mentalist vault code).
+    const banner = document.createElement("div");
+    banner.className = "memory-banner";
+    const label = document.createElement("small");
+    label.textContent = spec.banner.label;
+    const value = document.createElement("b");
+    value.textContent = spec.banner.value;
+    const note = document.createElement("span");
+    note.textContent = spec.banner.note;
+    banner.append(label, value, note);
+    area.append(banner);
+  }
   const renderer = getRenderer(spec.ui);
   const teardown = renderer.render(spec, ctx);
 
@@ -178,6 +195,7 @@ export function runRound({ round, clock, interactive = true, onSubmit, onExpire 
     } else {
       hud.feedback(timedOut && !reason ? "TIME'S UP." : reason, "bad");
       hud.stamp("−1 LIFE", "bad");
+      hud.loseLifeFlash();
       sfx.wrong();
     }
   }

@@ -2,11 +2,13 @@
 // handling, host migration and cleanup. Every mutation goes through here; clients can only
 // request changes, never write room state directly.
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { DEFAULT_DIFFICULTY, getDifficulty, isDifficulty } from "../../shared/difficulties.js";
 import { DEFAULT_MODE, MODES } from "../../shared/modes.js";
 import {
   AVATAR_COLORS, initialsOf, MAX_PLAYERS, MIN_PLAYERS, normalizeRoomCode, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH, sanitizeName
 } from "../../shared/protocol.js";
-import { GameSession } from "../game/GameSession.js";
+import { GameSession, SOLO_MODE } from "../game/GameSession.js";
+import { readUnlocks, writeUnlocks } from "../security/unlock.js";
 
 const err = (error) => ({ ok: false, error });
 const cryptoRng = () => randomInt(0, 2 ** 32) / 2 ** 32;
@@ -113,6 +115,8 @@ export class RoomManager {
       code: room.code,
       hostId: room.hostId,
       mode: room.mode,
+      difficulty: room.difficulty,
+      solo: Boolean(room.solo),
       status: room.status,
       minPlayers: MIN_PLAYERS,
       maxPlayers: MAX_PLAYERS,
@@ -150,6 +154,8 @@ export class RoomManager {
       code,
       hostId: null,
       mode: DEFAULT_MODE,
+      difficulty: DEFAULT_DIFFICULTY,
+      solo: false,
       status: "lobby",
       players: new Map(),
       kickedTokens: new Set(),
@@ -176,7 +182,7 @@ export class RoomManager {
     const roomCode = normalizeRoomCode(code);
     if (!roomCode) return err("INVALID_CODE");
     const room = this.rooms.get(roomCode);
-    if (!room) return err("ROOM_NOT_FOUND");
+    if (!room || room.solo) return err("ROOM_NOT_FOUND");
     if (room.status !== "lobby") return err("GAME_IN_PROGRESS");
     if (room.players.size >= MAX_PLAYERS) return err("ROOM_FULL");
     if (this.nameTaken(room, clean)) return err("NAME_TAKEN");
@@ -193,6 +199,7 @@ export class RoomManager {
   rejoin(socket, { code, token }) {
     const roomCode = normalizeRoomCode(code);
     if (!roomCode || typeof token !== "string") return err("BAD_REQUEST");
+    // (Solo rooms can be rejoined with their seat token too, e.g. after a network blip.)
     const room = this.rooms.get(roomCode);
     if (!room) return err("ROOM_NOT_FOUND");
     if ([...room.kickedTokens].some((t) => sameToken(t, token))) return err("KICKED");
@@ -263,7 +270,7 @@ export class RoomManager {
     this.io.to(room.code).emit("room:host", { hostId: next.id, name: next.name });
   }
 
-  deleteRoom(room) {
+  deleteRoom(room, { silent = false } = {}) {
     room.game?.dispose();
     clearTimeout(room.hostTimer);
     clearTimeout(room.emptyTimer);
@@ -271,7 +278,7 @@ export class RoomManager {
       clearTimeout(p.removeTimer);
       if (p.socketId) this.membership.delete(p.socketId);
     }
-    this.io.to(room.code).emit("room:closed", {});
+    if (!silent) this.io.to(room.code).emit("room:closed", {});
     this.io.in(room.code).socketsLeave(room.code);
     this.rooms.delete(room.code);
     this.log("info", "room deleted", { code: room.code });
@@ -338,6 +345,18 @@ export class RoomManager {
     return { ok: true };
   }
 
+  /** Host only, lobby only: the difficulty can never change during a match. */
+  setDifficulty(socket, { difficulty }) {
+    const ctx = this.context(socket);
+    if (!ctx) return err("NOT_IN_ROOM");
+    if (ctx.room.hostId !== ctx.player.id) return err("NOT_HOST");
+    if (ctx.room.status !== "lobby") return err("BAD_STATE");
+    if (!isDifficulty(difficulty)) return err("INVALID_DIFFICULTY");
+    ctx.room.difficulty = difficulty;
+    this.broadcast(ctx.room);
+    return { ok: true };
+  }
+
   kick(socket, { playerId }) {
     const ctx = this.context(socket);
     if (!ctx) return err("NOT_IN_ROOM");
@@ -368,12 +387,22 @@ export class RoomManager {
     room.status = "playing";
     room.lastResults = null;
     for (const p of room.players.values()) clearTimeout(p.removeTimer);
+    this.createSession(room, players);
+    this.log("info", "game started", { code: room.code, mode: room.mode, difficulty: room.difficulty, players: players.length });
+    this.broadcast(room);
+    room.game.start();
+    return { ok: true };
+  }
+
+  createSession(room, players, { levels = null, onLevelReached = null } = {}) {
     room.game = new GameSession({
-      mode: room.mode,
+      mode: room.solo ? SOLO_MODE.id : room.mode,
+      difficulty: room.difficulty,
       players,
       rng: this.rng,
       now: this.now,
       ...this.gameOptions,
+      ...(levels ? { levels } : {}),
       hooks: {
         emitAll: (event, data) => this.io.to(room.code).emit(event, data),
         emitEach: (event, build) => {
@@ -385,17 +414,81 @@ export class RoomManager {
           const s = p?.socketId ? this.io.sockets.sockets.get(p.socketId) : null;
           return s?.data.latencyMs ?? 150;
         },
-        onFinish: (summary) => this.finishGame(room, summary)
+        onFinish: (summary) => this.finishGame(room, summary),
+        onLevelReached
       }
     });
-    this.log("info", "game started", { code: room.code, mode: room.mode, players: players.length });
-    this.broadcast(room);
-    room.game.start();
-    return { ok: true };
+  }
+
+  /**
+   * Starts a single-player run on the server (the server stays the authority in solo too).
+   * A full run always starts at level 1. Passing `level` replays ONE level as practice, which
+   * is only allowed if the signed unlock token proves the player has reached it.
+   */
+  soloStart(socket, { difficulty, level, unlockToken, name }) {
+    if (!isDifficulty(difficulty)) return err("INVALID_DIFFICULTY");
+    if (this.rooms.size >= this.config.maxRooms) return err("SERVER_BUSY");
+    const progress = readUnlocks(this.config.unlockSecret, unlockToken);
+    let levels = null;
+    if (level !== undefined && level !== null) {
+      if (!Number.isInteger(level) || level < 1 || level > getDifficulty(difficulty).levels) return err("BAD_REQUEST");
+      if (level > progress[difficulty]) return err("LEVEL_LOCKED");
+      levels = [level];
+    }
+    this.leave(socket, { silent: true });
+    const code = this.generateCode();
+    const room = {
+      code,
+      hostId: null,
+      mode: SOLO_MODE.id,
+      difficulty,
+      solo: true,
+      practice: Boolean(levels),
+      status: "playing",
+      players: new Map(),
+      kickedTokens: new Set(),
+      game: null,
+      lastResults: null,
+      createdAt: this.now(),
+      lastActivity: this.now(),
+      hostTimer: null,
+      emptyTimer: null
+    };
+    const player = this.newPlayer(sanitizeName(name) || "YOU", socket, room);
+    room.players.set(player.id, player);
+    room.hostId = player.id;
+    this.rooms.set(code, room);
+    this.attach(socket, room, player);
+    const onLevelReached = (n) => {
+      if (n <= progress[difficulty]) return;
+      progress[difficulty] = n;
+      this.emitToPlayer(room, player.id, "solo:unlock", { progress: { ...progress }, token: writeUnlocks(this.config.unlockSecret, progress) });
+    };
+    this.createSession(room, [{ id: player.id, name: player.name }], { levels, onLevelReached });
+    this.log("info", "solo run started", { difficulty, practice: room.practice });
+    // Start after the ack is on the wire, so the client knows its seat before game:start.
+    const game = room.game;
+    setImmediate(() => { if (room.game === game && game.status === "idle") game.start(); });
+    return {
+      ok: true,
+      code,
+      playerId: player.id,
+      token: player.token,
+      progress: { ...progress },
+      unlockToken: writeUnlocks(this.config.unlockSecret, progress),
+      room: this.publicState(room)
+    };
   }
 
   finishGame(room, summary) {
     if (this.rooms.get(room.code) !== room) return;
+    if (room.solo) {
+      // Solo rooms exist only for one run; the result was already sent with game:over.
+      room.game = null;
+      this.log("info", "solo run finished", { difficulty: room.difficulty });
+      this.deleteRoom(room, { silent: true });
+      return;
+    }
     room.lastResults = summary;
     room.status = "lobby";
     room.game = null;

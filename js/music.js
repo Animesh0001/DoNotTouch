@@ -1,42 +1,67 @@
-// Background music controller.
+// Background music manager.
 //
-// Self-contained and independent of the game engine: it owns exactly one HTML5 Audio
-// element for the lifetime of the page, so changing screens or rounds never restarts it.
-// Game sound effects (game.js / Web Audio) are not touched by anything in this file.
+// One HTMLAudioElement for the lifetime of the page; screens never create their own. The
+// app tells the manager which *context* it is in (menu or a difficulty) and the manager
+// decides what plays:
+//   menu       → the menu playlist, alternating randomly with no immediate repeat
+//   easy       → the EASY AS FUCK track (loops)
+//   avg        → no track supplied yet: TEMPORARY FALLBACK to the menu playlist (see below)
+//   mentalist  → the MENTALIST track (loops)
+// Switching context fades the current track out before the next one starts, so two tracks
+// never play at once. A context that resolves to the playlist already playing continues
+// without a restart (e.g. menu → lobby).
 //
-// To add music, drop licensed English-language MP3 files into assets/music/ using the
-// names below (or edit this list). Missing or unsupported files are skipped silently.
-const PLAYLIST = [
-  { title: "Track 01", src: "assets/music/track-01.mp3" },
-  { title: "Track 02", src: "assets/music/track-02.mp3" },
-  { title: "Track 03", src: "assets/music/track-03.mp3" },
-  { title: "Track 04", src: "assets/music/track-04.mp3" },
-  { title: "Track 05", src: "assets/music/track-05.mp3" }
-];
+// Why music used to fail: the old controller pointed at assets/music/track-01..05.mp3, which
+// never existed. After five 404s it set a permanent "unavailable" flag and never recovered.
+// Now failures are tracked per file and retried after a cool-down, and a missing file only
+// silences its own context.
+//
+// Game sound effects live in sfx.js (Web Audio, separate toggle) and are not touched here.
+
+export const TRACKS = {
+  menuSuspense: { title: "Suspense Tension Background", src: "assets/audio/menu/suspense-tension-background.mp3" },
+  menuHorror: { title: "Horror Tension", src: "assets/audio/menu/horror-tension.mp3" },
+  easy: { title: "Vanity (damhall)", src: "assets/audio/difficulty/damhall-vanity-647858.mp3" },
+  mentalist: { title: "Bass Trap (redoctopus)", src: "assets/audio/difficulty/redoctopus-bass-trap-648338.mp3" }
+};
+
+export const PLAYLISTS = {
+  menu: { tracks: [TRACKS.menuSuspense, TRACKS.menuHorror], shuffle: true },
+  easy: { tracks: [TRACKS.easy], loop: true },
+  mentalist: { tracks: [TRACKS.mentalist], loop: true }
+};
+
+// AVG has no supplied track. TEMPORARY FALLBACK: it uses the menu playlist instead of
+// borrowing another difficulty's track. Replace with { avg: "avg" } plus an `avg` playlist
+// once a licensed AVG track is added (see AUDIO_LICENSES.md).
+const CONTEXT_PLAYLIST = { menu: "menu", easy: "easy", avg: "menu", mentalist: "mentalist" };
+export const AVG_USES_FALLBACK = CONTEXT_PLAYLIST.avg !== "avg";
 
 const STORAGE_KEY = "dpt-music-muted";
-const DEFAULT_VOLUME = 0.25;
+export const DEFAULT_VOLUME = 0.25;
 const FADE_IN_MS = 900;
-const FADE_OUT_MS = 450;
+const FADE_OUT_MS = 600;
+const RETRY_FAILED_AFTER_MS = 60_000;
 // Events that count as a user gesture for browser autoplay policies.
 const UNLOCK_EVENTS = ["pointerdown", "pointerup", "touchend", "keydown"];
 
-let audio = null;          // the single shared Audio element
+let audio = null;
 let button = null;
 let initialized = false;
 let muted = readMutedPref();
-let unlocked = false;      // true after the first intentional user interaction
+let unlocked = false;
 let unlockArmed = false;
-let unavailable = false;   // true when no track can be played
-let currentIndex = -1;
-let lastIndex = -1;
-let attempt = 0;           // increments per track load; stale callbacks compare against it
-let failedAttempt = -1;
+let context = "menu";
+let playlistId = null;   // playlist currently loaded in the element
+let track = null;        // track currently loaded
+let lastTrack = null;
+let generation = 0;      // bumps on every load; stale callbacks compare against it
 let pausedForHidden = false;
-let playPending = false;
+let switching = false;
 let volume = 0;
 let fadeFrame = 0;
-const failed = new Set();
+let fadeTimer = 0;
+const failedAt = new Map(); // src -> time of last failure
 
 // ---------- preferences ----------
 
@@ -48,39 +73,36 @@ function writeMutedPref(value) {
   try { localStorage.setItem(STORAGE_KEY, String(value)); } catch { /* storage disabled */ }
 }
 
-// ---------- audio element ----------
+// ---------- element ----------
 
 function getAudio() {
   if (audio) return audio;
   audio = new Audio();
-  audio.preload = "none";
+  audio.preload = "auto";
   audio.loop = false;
   setVolume(0);
   audio.addEventListener("ended", onEnded);
   audio.addEventListener("error", onMediaError);
   audio.addEventListener("playing", onPlaying);
   audio.addEventListener("pause", paint);
-  if (!audio.canPlayType || audio.canPlayType("audio/mpeg") === "") {
-    markUnavailable("this browser cannot play MP3 audio");
-  }
   return audio;
 }
 
 function setVolume(value) {
   volume = Math.min(1, Math.max(0, value));
-  // iOS Safari ignores (but tolerates) volume changes; fades simply become instant there.
-  try { audio.volume = volume; } catch { /* read-only on some platforms */ }
+  try { audio.volume = volume; } catch { /* iOS Safari: volume is read-only, fades become instant */ }
 }
 
 function cancelFade() {
   if (fadeFrame) cancelAnimationFrame(fadeFrame);
+  clearTimeout(fadeTimer);
   fadeFrame = 0;
+  fadeTimer = 0;
 }
 
 function fadeTo(target, duration, onDone) {
   cancelFade();
   const from = volume;
-  // requestAnimationFrame does not run in hidden tabs, so jump straight to the target there.
   if (duration <= 0 || from === target || document.hidden) {
     setVolume(target);
     onDone?.();
@@ -91,120 +113,133 @@ function fadeTo(target, duration, onDone) {
     const t = Math.min(1, (now - start) / duration);
     setVolume(from + (target - from) * t);
     if (t < 1) fadeFrame = requestAnimationFrame(step);
-    else { fadeFrame = 0; onDone?.(); }
+    else { fadeFrame = 0; clearTimeout(fadeTimer); onDone?.(); }
   };
   fadeFrame = requestAnimationFrame(step);
+  // Safety net: rAF can stall (background tab, throttling); finish the fade regardless.
+  fadeTimer = setTimeout(() => { if (fadeFrame) { cancelAnimationFrame(fadeFrame); fadeFrame = 0; setVolume(target); onDone?.(); } }, duration + 250);
 }
 
-// ---------- playlist ----------
+// ---------- playlist logic ----------
 
-function availableIndexes() {
-  return PLAYLIST.map((_, i) => i).filter((i) => !failed.has(i));
+const wantedPlaylist = () => CONTEXT_PLAYLIST[context] || "menu";
+
+function isFailed(t) {
+  const at = failedAt.get(t.src);
+  return at !== undefined && Date.now() - at < RETRY_FAILED_AFTER_MS;
 }
 
-// Random track, never the one that just played while there is any alternative.
-function pickNextIndex() {
-  const pool = availableIndexes();
-  if (!pool.length) return -1;
-  const choices = pool.length > 1 ? pool.filter((i) => i !== lastIndex) : pool;
-  return choices[Math.floor(Math.random() * choices.length)];
+/** Next track of a playlist: random, never the one that just played if there's a choice. */
+function pickTrack(id) {
+  const list = PLAYLISTS[id]?.tracks || [];
+  const pool = list.filter((t) => !isFailed(t));
+  if (!pool.length) return null;
+  const choices = pool.length > 1 ? pool.filter((t) => t !== lastTrack) : pool;
+  return PLAYLISTS[id].shuffle ? choices[Math.floor(Math.random() * choices.length)] : choices[0];
 }
 
 function shouldPlay() {
-  return unlocked && !muted && !unavailable && !document.hidden;
+  return unlocked && !muted && !document.hidden;
 }
 
-function loadTrack(index) {
+function load(id, next) {
   const a = getAudio();
-  attempt += 1;
-  playPending = false;
-  currentIndex = index;
-  lastIndex = index;
+  generation += 1;
+  playlistId = id;
+  track = next;
+  lastTrack = next;
   cancelFade();
   setVolume(0);
-  a.src = PLAYLIST[index].src;
+  a.loop = Boolean(PLAYLISTS[id].loop);
+  a.src = next.src;
 }
 
-async function resume() {
+async function play() {
   const a = getAudio();
-  const token = attempt;
-  playPending = true;
+  const gen = generation;
   try {
     await a.play();
-    if (token !== attempt || muted) return;
+    if (gen !== generation || muted) return;
     fadeTo(DEFAULT_VOLUME, FADE_IN_MS);
   } catch (error) {
-    if (token !== attempt) return;
-    if (error?.name === "NotAllowedError") armUnlock();      // still blocked: wait for next gesture
-    else if (error?.name === "AbortError") { /* interrupted by pause/src change */ }
-    else failTrack(token, error?.message);
+    if (gen !== generation) return;
+    if (error?.name === "NotAllowedError") armUnlock();
+    else if (error?.name !== "AbortError") failTrack(gen, error?.message);
   } finally {
-    if (token === attempt) playPending = false;
     paint();
   }
 }
 
-// Idempotent: starts music only if it should play and is not already playing.
-function ensurePlaying() {
+/** Brings playback in line with the current context. Idempotent. */
+function sync() {
   if (!shouldPlay()) { paint(); return; }
   const a = getAudio();
-  if (unavailable) return;
-  if (currentIndex < 0 || failed.has(currentIndex)) {
-    const next = pickNextIndex();
-    if (next < 0) { markUnavailable("no playable tracks"); return; }
-    loadTrack(next);
-    resume();
-  } else if (a.paused) {
-    resume();
-  } else {
-    if (!playPending) fadeTo(DEFAULT_VOLUME, FADE_IN_MS); // e.g. unmuted mid fade-out
+  const want = wantedPlaylist();
+  if (switching) return;
+  if (playlistId === want && track && !isFailed(track)) {
+    if (a.paused) play();
+    else fadeTo(DEFAULT_VOLUME, FADE_IN_MS / 2);
     paint();
-  }
-}
-
-function failTrack(token, reason = "") {
-  if (token !== attempt || token === failedAttempt || currentIndex < 0) return;
-  failedAttempt = token;
-  const track = PLAYLIST[currentIndex];
-  failed.add(currentIndex);
-  console.info(`[music] Skipping ${track.src}${reason ? ` (${reason})` : ""}.`);
-  currentIndex = -1;
-  if (!availableIndexes().length) {
-    markUnavailable(`add licensed MP3 files to assets/music/`);
     return;
   }
-  ensurePlaying();
+  const next = pickTrack(want);
+  const start = () => {
+    switching = false;
+    if (!next) {
+      // Every file of this context failed: stay silent here. Other contexts still work.
+      stopElement();
+      playlistId = want;
+      track = null;
+      paint();
+      return;
+    }
+    if (!shouldPlay() || wantedPlaylist() !== want) { sync(); return; }
+    load(want, next);
+    play();
+  };
+  if (track && !a.paused) {
+    // Fade the current track out completely before the next one starts.
+    switching = true;
+    fadeTo(0, FADE_OUT_MS, () => { a.pause(); start(); });
+  } else {
+    start();
+  }
 }
 
-function markUnavailable(reason) {
-  if (unavailable) return;
-  unavailable = true;
+function stopElement() {
+  if (!audio) return;
   cancelFade();
-  if (audio) {
-    audio.pause();
-    audio.removeAttribute("src");
-    audio.load();
-  }
-  disarmUnlock();
-  console.info(`[music] Background music unavailable: ${reason}. The game continues without it.`);
-  paint();
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+}
+
+function failTrack(gen, reason = "") {
+  if (gen !== generation || !track) return;
+  failedAt.set(track.src, Date.now());
+  console.info(`[music] Could not play ${track.src}${reason ? ` (${reason})` : ""}. See AUDIO_LICENSES.md for the expected files.`);
+  track = null;
+  generation += 1;
+  stopElement();
+  sync();
 }
 
 // ---------- media events ----------
 
 function onEnded() {
-  currentIndex = -1;
+  // Looping playlists loop natively; this handles the alternating menu playlist.
+  track = null;
   if (document.hidden) pausedForHidden = true;
-  ensurePlaying();
+  sync();
 }
 
 function onMediaError() {
   if (!audio?.getAttribute("src")) return;
-  failTrack(attempt, audio.error ? `media error ${audio.error.code}` : "");
+  failTrack(generation, audio.error ? `media error ${audio.error.code}` : "");
 }
 
 function onPlaying() {
-  disarmUnlock(); // playback succeeded: gesture listeners are no longer needed
+  disarmUnlock();
   paint();
 }
 
@@ -218,24 +253,23 @@ function onVisibilityChange() {
     }
   } else if (pausedForHidden) {
     pausedForHidden = false;
-    ensurePlaying();
+    sync();
   }
 }
 
 // ---------- autoplay unlock ----------
 
 function onUnlockGesture(event) {
-  // Let the music button decide for itself, so a first click on "mute" never blips audio.
   if (button && button.contains(event.target)) return;
-  if (event.type === "keydown" && event.key === "Escape") return; // not an activation key
+  if (event.type === "keydown" && event.key === "Escape") return;
   if (event.type === "pointerdown" && event.pointerType && event.pointerType !== "mouse") return;
   unlocked = true;
-  if (muted || unavailable) { disarmUnlock(); paint(); return; }
-  ensurePlaying();
+  if (muted) { disarmUnlock(); paint(); return; }
+  sync();
 }
 
 function armUnlock() {
-  if (unlockArmed || unavailable) return;
+  if (unlockArmed) return;
   unlockArmed = true;
   UNLOCK_EVENTS.forEach((type) => document.addEventListener(type, onUnlockGesture, { capture: true, passive: true }));
 }
@@ -250,26 +284,26 @@ function disarmUnlock() {
 
 function currentState() {
   if (muted) return "muted";
-  if (unavailable) return "unavailable";
-  if (audio && !audio.paused && currentIndex >= 0) return "playing";
+  if (audio && !audio.paused && track) return "playing";
+  if (playlistId === wantedPlaylist() && !track && unlocked && !switching) return "unavailable";
   return "ready";
 }
 
 function paint() {
   if (!button) return;
   const state = currentState();
-  const track = currentIndex >= 0 ? PLAYLIST[currentIndex].title : "";
   const label = {
     muted: "Unmute background music",
-    unavailable: "Background music unavailable",
-    playing: `Mute background music${track ? ` (now playing: ${track})` : ""}`,
+    unavailable: "Background music unavailable for this screen (missing audio file)",
+    playing: `Mute background music${track ? ` (now playing: ${track.title})` : ""}`,
     ready: "Mute background music"
   }[state];
   button.dataset.musicState = state;
+  button.dataset.musicContext = context;
+  button.dataset.musicPlaylist = playlistId || "";
+  button.dataset.track = state === "playing" && track ? track.src : "";
   button.setAttribute("aria-label", label);
   button.title = label;
-  if (state === "playing" && track) button.dataset.track = track;
-  else delete button.dataset.track;
 }
 
 function onButtonClick() {
@@ -277,11 +311,12 @@ function onButtonClick() {
   writeMutedPref(muted);
   if (muted) {
     const a = audio;
-    fadeTo(0, FADE_OUT_MS, () => { if (muted && a) a.pause(); });
+    switching = false;
+    fadeTo(0, FADE_OUT_MS / 2, () => { if (muted && a) a.pause(); paint(); });
   } else {
-    unlocked = true; // this click is itself a user gesture
+    unlocked = true;
     disarmUnlock();
-    ensurePlaying();
+    sync();
   }
   paint();
 }
@@ -299,13 +334,30 @@ export function initMusicControl() {
   paint();
 }
 
-// Safe to call from any user gesture (e.g. Play Solo); does nothing if already playing.
-export function startBackgroundMusic() {
-  unlocked = true;
-  ensurePlaying();
+/**
+ * Selects what should be playing: "menu", or a difficulty id ("easy" | "avg" | "mentalist").
+ * Safe to call repeatedly; the same context (or one mapped to the same playlist) continues.
+ */
+export function setMusicContext(next) {
+  const resolved = Object.hasOwn(CONTEXT_PLAYLIST, next) ? next : "menu";
+  if (resolved === "avg" && context !== "avg") console.info("[music] AVG has no track yet: using the menu playlist as a temporary fallback.");
+  context = resolved;
+  sync();
 }
 
-// Tears down all listeners and releases the audio element.
+export const getMusicContext = () => context;
+
+/** Call from any user gesture (e.g. Play): unlocks autoplay and starts the current context. */
+export function startBackgroundMusic() {
+  unlocked = true;
+  sync();
+}
+
+export function isMusicMuted() {
+  return muted;
+}
+
+/** Tears down all listeners and releases the audio element. */
 export function destroyMusicControl() {
   if (!initialized) return;
   initialized = false;
@@ -318,9 +370,7 @@ export function destroyMusicControl() {
     audio.removeEventListener("error", onMediaError);
     audio.removeEventListener("playing", onPlaying);
     audio.removeEventListener("pause", paint);
-    audio.pause();
-    audio.removeAttribute("src");
-    audio.load();
+    stopElement();
     audio = null;
   }
   button = null;

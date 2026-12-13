@@ -1,10 +1,11 @@
-// Authoritative multiplayer match engine. Owns the clock, challenge generation, answer
-// keys, validation, scoring, lives and eliminations. Clients only ever receive public
-// challenge specs and send raw answers; every result is computed here.
-import { buildRound, getLevel, LEVEL_COUNT, levelMeta, OVERTIME_LEVELS } from "../../shared/levels.js";
-import { MAX_SURVIVAL_ROUNDS, MODES } from "../../shared/modes.js";
+// Authoritative match engine for solo and multiplayer. Owns the clock, the difficulty
+// (lives, time limit, level set), challenge generation, answer keys, validation, scoring,
+// lives, eliminations and the match memory used by cross-round challenges. Clients only
+// receive public challenge specs and send raw answers; every result is computed here.
+import { DEFAULT_DIFFICULTY, getDifficulty } from "../../shared/difficulties.js";
+import { buildRound, getLevel, levelCount, levelMeta, maxSurvivalRounds, overtimeLevels } from "../../shared/levels.js";
+import { MODES } from "../../shared/modes.js";
 import { MODIFIERS, modifiedDeadline, pickModifier } from "../../shared/modifiers.js";
-import { START_LIVES } from "../../shared/protocol.js";
 import { pick, randInt, randomId } from "../../shared/rng.js";
 import { pointsFor } from "../../shared/scoring.js";
 import { rankPlayers } from "./ranking.js";
@@ -12,36 +13,45 @@ import { rankPlayers } from "./ranking.js";
 export const DEFAULT_TIMINGS = {
   countdownMs: 3200, // 3-2-1 before the first round
   introMs: 1900, // level transition card
-  introLongMs: 4800, // transition card that also explains a new mechanic
+  introLongMs: 3800, // transition card that also explains a new mechanic
   chaosIntroMs: 3000, // minimum card time in Chaos so players can read their modifier
   revealMs: 3000, // results between rounds
   latencyGraceMs: 350 // answers sent before the deadline may arrive this much later
 };
+
+// Solo runs use classic rules for a single player; not offered as a multiplayer mode.
+export const SOLO_MODE = Object.freeze({ id: "solo", name: "SOLO", short: "SOLO", elimination: false, modifiers: false, overtime: false });
 
 const err = (error) => ({ ok: false, error });
 
 export class GameSession {
   /**
    * @param {object} o
-   * @param {string} o.mode           classic | survival | chaos
+   * @param {string} o.mode           classic | survival | chaos | solo
+   * @param {string} [o.difficulty]   easy | avg | mentalist
    * @param {{id:string,name:string}[]} o.players
    * @param {() => number} o.rng
    * @param {() => number} [o.now]
    * @param {Partial<typeof DEFAULT_TIMINGS>} [o.timings]
-   * @param {number[]} [o.levels]     level numbers to play (defaults to 1..15)
+   * @param {number[]} [o.levels]     level numbers to play (defaults to the whole set)
    * @param {object} o.hooks          emitAll(event,data), emitEach(event, playerId => data),
-   *                                  isConnected(id), latencyOf(id), onFinish(summary)
+   *                                  isConnected(id), latencyOf(id), onFinish(summary),
+   *                                  onLevelReached?(levelNumber)
    */
-  constructor({ mode, players, rng, now = Date.now, timings = {}, levels = null, hooks }) {
-    if (!MODES[mode]) throw new Error(`Unknown mode ${mode}`);
-    this.mode = MODES[mode];
+  constructor({ mode, difficulty = DEFAULT_DIFFICULTY, players, rng, now = Date.now, timings = {}, levels = null, hooks }) {
+    if (mode === SOLO_MODE.id) this.mode = SOLO_MODE;
+    else if (MODES[mode]) this.mode = MODES[mode];
+    else throw new Error(`Unknown mode ${mode}`);
+    this.difficulty = getDifficulty(difficulty);
     this.rng = rng;
     this.now = now;
     this.timings = { ...DEFAULT_TIMINGS, ...timings };
-    this.levelPlan = levels && levels.length ? [...levels] : Array.from({ length: LEVEL_COUNT }, (_, i) => i + 1);
+    const count = levelCount(this.difficulty.id);
+    const plan = (levels || []).filter((n) => Number.isInteger(n) && n >= 1 && n <= count);
+    this.levelPlan = plan.length ? plan : Array.from({ length: count }, (_, i) => i + 1);
     this.hooks = hooks;
     this.players = new Map(players.map((p) => [p.id, {
-      id: p.id, name: p.name, score: 0, lives: START_LIVES, alive: true, left: false,
+      id: p.id, name: p.name, score: 0, lives: this.difficulty.lives, alive: true, left: false,
       correct: 0, mistakes: 0, eliminatedRound: null, bestReactionMs: null, lastModifier: null
     }]));
     this.status = "idle";
@@ -49,6 +59,7 @@ export class GameSession {
     this.round = null;
     this.lastReveal = null;
     this.seenIntros = new Set();
+    this.memory = {}; // facts from earlier rounds (e.g. the Mentalist vault code)
     this.timers = new Set();
     this.startsAt = null;
     this.summary = null;
@@ -56,14 +67,20 @@ export class GameSession {
 
   // ---------- lifecycle ----------
 
+  difficultyInfo() {
+    const d = this.difficulty;
+    return { id: d.id, name: d.name, short: d.short, lives: d.lives, seconds: d.seconds, levels: d.levels };
+  }
+
   start() {
     this.status = "countdown";
     this.startsAt = this.now() + this.timings.countdownMs;
     this.hooks.emitAll("game:start", {
       mode: this.mode.id,
+      difficulty: this.difficultyInfo(),
       startsAt: this.startsAt,
       totalRounds: this.totalRounds(),
-      plan: this.planTiers(),
+      plan: this.planInfo(),
       players: this.scoreboard()
     });
     this.schedule(() => this.nextRound(), this.timings.countdownMs);
@@ -89,16 +106,16 @@ export class GameSession {
     return this.mode.overtime ? null : this.levelPlan.length;
   }
 
-  /** Difficulty tier of each planned level, for the client's progress bar. */
-  planTiers() {
-    return this.levelPlan.map((n) => getLevel(n).tier);
+  /** Planned level numbers and names, for the client's progress bar. */
+  planInfo() {
+    return this.levelPlan.map((n) => ({ number: n, name: getLevel(this.difficulty.id, n).text.type }));
   }
 
   levelFor(index) {
-    if (index < this.levelPlan.length) return { number: this.levelPlan[index], difficulty: 0, overtime: false };
-    // Overtime: random hard levels that keep getting harder.
+    if (index < this.levelPlan.length) return { number: this.levelPlan[index], ramp: 0, overtime: false };
+    // Overtime: the difficulty's hardest levels, getting a little harder every 3 rounds.
     const over = index - this.levelPlan.length;
-    return { number: pick(this.rng, OVERTIME_LEVELS), difficulty: 1 + Math.floor(over / 3), overtime: true };
+    return { number: pick(this.rng, overtimeLevels(this.difficulty.id)), ramp: 1 + Math.floor(over / 3), overtime: true };
   }
 
   alivePlayers() {
@@ -108,7 +125,7 @@ export class GameSession {
   isOver() {
     const alive = this.alivePlayers().length;
     if (alive === 0) return true;
-    if (this.mode.elimination) return alive <= 1 || this.roundIndex + 1 >= MAX_SURVIVAL_ROUNDS;
+    if (this.mode.elimination) return alive <= 1 || this.roundIndex + 1 >= maxSurvivalRounds(this.difficulty.id);
     return this.roundIndex + 1 >= this.levelPlan.length;
   }
 
@@ -118,11 +135,12 @@ export class GameSession {
     if (this.status === "finished" || this.status === "aborted") return;
     if (this.roundIndex >= 0 && this.isOver()) return this.finish();
     this.roundIndex += 1;
-    const { number, difficulty, overtime } = this.levelFor(this.roundIndex);
-    const level = getLevel(number);
-    const generated = buildRound(level, { rng: this.rng, difficulty });
-    const intro = level.intro && !this.seenIntros.has(level.number) ? level.intro : null;
-    if (intro) this.seenIntros.add(level.number);
+    const { number, ramp, overtime } = this.levelFor(this.roundIndex);
+    const level = getLevel(this.difficulty.id, number);
+    const generated = buildRound(level, { rng: this.rng, ramp, memory: this.memory });
+    if (generated.remember) Object.assign(this.memory, generated.remember);
+    const intro = level.intro && !this.seenIntros.has(level.id) ? level.intro : null;
+    if (intro) this.seenIntros.add(level.id);
     let introMs = intro ? this.timings.introLongMs : this.timings.introMs;
     if (this.mode.modifiers) introMs = Math.max(introMs, this.timings.chaosIntroMs);
     const startsAt = this.now() + introMs;
@@ -143,7 +161,7 @@ export class GameSession {
       id: randomId(this.rng, 12),
       index: this.roundIndex,
       level,
-      meta: { ...levelMeta(level), overtime, difficulty },
+      meta: { ...levelMeta(level), overtime, ramp },
       intro,
       generated,
       startsAt,
@@ -154,6 +172,7 @@ export class GameSession {
       closeTimer: null
     };
     this.status = "round";
+    if (!overtime) this.hooks.onLevelReached?.(number);
     this.hooks.emitEach("game:round", (playerId) => this.roundPayload(playerId));
     this.round.closeTimer = this.schedule(() => this.closeRound(), lastDeadline + this.timings.latencyGraceMs - this.now());
   }
@@ -166,9 +185,12 @@ export class GameSession {
       roundId: r.id,
       index: r.index,
       totalRounds: this.totalRounds(),
+      difficulty: this.difficulty.id,
       level: { ...r.meta, intro: r.intro },
       spec: r.generated.spec,
       startsAt: r.startsAt,
+      answerAt: r.startsAt + r.generated.minWindowMs,
+      timeLimitMs: r.generated.durationMs,
       deadline: participant ? participant.deadline : r.baseDeadline,
       modifier: participant?.modifier ? { ...MODIFIERS[participant.modifier], seed: participant.seed } : null,
       spectating: !participant,
@@ -197,7 +219,7 @@ export class GameSession {
     if (!v.valid) return err("INVALID_ANSWER");
 
     const remainingMs = Math.max(0, participant.deadline - Math.min(receivedAt, participant.deadline));
-    const points = pointsFor({ correct: v.correct, tier: r.level.tier, remainingMs, bonus: v.bonus });
+    const points = pointsFor({ correct: v.correct, base: this.difficulty.points, remainingMs, bonus: v.bonus });
     r.results.set(playerId, { correct: v.correct, reason: v.reason, points, timedOut: false, reactionMs: v.reactionMs ?? null });
     this.hooks.emitAll("game:submitted", { roundId: r.id, playerId });
     if (this.everyoneAnswered()) this.schedule(() => this.closeRound(), 0);
@@ -229,10 +251,11 @@ export class GameSession {
     for (const id of r.participants.keys()) {
       if (r.results.has(id)) continue;
       const t = challenge.timeout({ key, spec });
-      r.results.set(id, { correct: t.correct, reason: t.reason, points: pointsFor({ correct: t.correct, tier: r.level.tier, remainingMs: 0 }), timedOut: true, reactionMs: null });
+      r.results.set(id, { correct: t.correct, reason: t.reason, points: pointsFor({ correct: t.correct, base: this.difficulty.points, remainingMs: 0 }), timedOut: true, reactionMs: null });
     }
 
     const eliminated = [];
+    const lifeLost = [];
     for (const [id, res] of r.results) {
       const p = this.players.get(id);
       if (!p || p.left) continue;
@@ -243,6 +266,7 @@ export class GameSession {
       } else {
         p.lives = Math.max(0, p.lives - 1);
         p.mistakes += 1;
+        lifeLost.push(p.id);
         if (p.lives === 0 && p.alive) {
           p.alive = false;
           p.eliminatedRound = r.index;
@@ -254,19 +278,22 @@ export class GameSession {
     this.status = "reveal";
     const results = {};
     for (const [id, res] of r.results) results[id] = { correct: res.correct, reason: res.reason, points: res.points, timedOut: res.timedOut };
+    const over = this.isOver();
     this.lastReveal = {
       roundId: r.id,
       index: r.index,
       level: { ...r.meta, intro: null },
       solution: challenge.solution({ key, spec }),
       results,
+      lifeLost,
       eliminated,
       knockout: this.mode.elimination ? "ELIMINATED" : "KNOCKED OUT",
       players: this.scoreboard(),
+      final: over,
       nextAt: this.now() + this.timings.revealMs
     };
     this.hooks.emitAll("game:reveal", this.lastReveal);
-    if (this.isOver()) this.schedule(() => this.finish(), this.timings.revealMs);
+    if (over) this.schedule(() => this.finish(), this.timings.revealMs);
     else this.schedule(() => this.nextRound(), this.timings.revealMs);
   }
 
@@ -276,7 +303,17 @@ export class GameSession {
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
     const { rankings, winnerIds } = rankPlayers(this.mode.id, this.players.values());
-    this.summary = { mode: this.mode.id, rounds: this.roundIndex + 1, rankings, winnerIds, finishedAt: this.now() };
+    const completed = this.alivePlayers().length > 0 && this.roundIndex + 1 >= this.levelPlan.length;
+    this.summary = {
+      mode: this.mode.id,
+      difficulty: this.difficultyInfo(),
+      rounds: this.roundIndex + 1,
+      totalLevels: this.levelPlan.length,
+      completed,
+      rankings,
+      winnerIds,
+      finishedAt: this.now()
+    };
     this.hooks.emitAll("game:over", this.summary);
     this.hooks.onFinish?.(this.summary);
   }
@@ -311,6 +348,7 @@ export class GameSession {
       name: p.name,
       score: p.score,
       lives: p.lives,
+      maxLives: this.difficulty.lives,
       alive: p.alive,
       left: p.left,
       correct: p.correct,
@@ -326,10 +364,11 @@ export class GameSession {
     const mine = r?.results.get(playerId);
     return {
       mode: this.mode.id,
+      difficulty: this.difficultyInfo(),
       status: this.status,
       startsAt: this.startsAt,
       totalRounds: this.totalRounds(),
-      plan: this.planTiers(),
+      plan: this.planInfo(),
       players: this.scoreboard(),
       round: this.status === "round" && r && !r.closed ? this.roundPayload(playerId) : null,
       yourResult: this.status === "round" && mine ? { correct: mine.correct, reason: mine.reason, points: mine.points } : null,

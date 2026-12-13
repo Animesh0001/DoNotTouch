@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { answerFor, request, setupRoom, sleep, startServer, waitFor } from "../helpers.js";
+import { DIFFICULTIES } from "../../shared/difficulties.js";
+import { answerFor, request, setupMatch, setupRoom, sleep, startServer, waitFor } from "../helpers.js";
 
 // Answers the current round for one player, waiting for any signal first.
 async function play(ctx, code, player, opts = {}) {
@@ -20,7 +21,7 @@ async function startGame(ctx, room) {
 
 describe("multiplayer game flow", () => {
   let ctx;
-  before(async () => { ctx = await startServer({ gameOptions: { levels: [2, 4, 1] } }); });
+  before(async () => { ctx = await startServer({ gameOptions: { levels: [4, 1, 6] } }); });
   after(async () => { await ctx.stop(); });
 
   it("classic: same challenge for everyone, server-side scoring, synced scoreboards", async () => {
@@ -35,7 +36,7 @@ describe("multiplayer game flow", () => {
 
     await sleep(Math.max(0, r1s[0].startsAt - Date.now()) + 5);
     // Simultaneous answers: one right, one wrong, one never answers (timeout).
-    const reveal = waitFor(p1.socket, "game:reveal", () => true, 15000); // p3 never answers: closes at the deadline
+    const reveal = waitFor(p1.socket, "game:reveal", () => true, 20000); // p3 never answers: closes at the 15 s deadline
     const [a1, a2] = await Promise.all([play(ctx, room.code, p1), play(ctx, room.code, p2, { wrong: true })]);
     assert.equal(a1.ok && a1.correct, true);
     assert.ok(a1.points > 100, "speed bonus applied");
@@ -107,7 +108,7 @@ describe("multiplayer game flow", () => {
 
 describe("last one standing", () => {
   let ctx;
-  before(async () => { ctx = await startServer({ gameOptions: { levels: [2, 4, 1, 8, 9] } }); });
+  before(async () => { ctx = await startServer({ gameOptions: { levels: [4, 1, 6, 3, 7] } }); });
   after(async () => { await ctx.stop(); });
 
   it("eliminates players at zero lives, turns them into spectators and crowns the survivor", async () => {
@@ -136,7 +137,7 @@ describe("last one standing", () => {
 
 describe("chaos battle", () => {
   let ctx;
-  before(async () => { ctx = await startServer({ gameOptions: { levels: [2, 3, 4, 7, 1, 8, 9, 5] } }); });
+  before(async () => { ctx = await startServer({ gameOptions: { levels: [4, 2, 3, 1, 6, 7, 5, 9] } }); });
   after(async () => { await ctx.stop(); });
 
   it("assigns personal modifiers without affecting other players' validation", async () => {
@@ -172,7 +173,7 @@ describe("chaos battle", () => {
 
 describe("reconnection during gameplay", () => {
   let ctx;
-  before(async () => { ctx = await startServer({ gameOptions: { levels: [2, 4], timings: { countdownMs: 40, introMs: 30, introLongMs: 30, chaosIntroMs: 30, revealMs: 300, latencyGraceMs: 150 } } }); });
+  before(async () => { ctx = await startServer({ gameOptions: { levels: [4, 1], timings: { countdownMs: 40, introMs: 30, introLongMs: 30, chaosIntroMs: 30, revealMs: 300, latencyGraceMs: 150 } } }); });
   after(async () => { await ctx.stop(); });
 
   it("restores the round, keeps the score and never duplicates the player", async () => {
@@ -215,29 +216,45 @@ describe("reconnection during gameplay", () => {
   });
 });
 
-describe("all 15 levels through the server", () => {
+describe("every level of every difficulty through the server", () => {
   let ctx;
   before(async () => { ctx = await startServer(); });
   after(async () => { await ctx.stop(); });
 
-  it("plays levels 1–15 in order with correct answers validated server-side", { timeout: 120000 }, async () => {
-    const room = await setupRoom(ctx, 1);
-    const [p1, p2] = room.players;
-    const levels = [];
-    const verdicts = [];
-    p1.socket.on("game:round", async (r) => {
-      levels.push(r.level.number);
-      const res = await play(ctx, room.code, p1);
-      if (res?.ok) verdicts.push([r.level.number, res.correct, res.reason]);
+  for (const d of Object.values(DIFFICULTIES)) {
+    it(`${d.name}: plays levels 1–${d.levels} in order, every answer validated server-side`, { timeout: 150000 }, async () => {
+      const room = await setupMatch(ctx, 1, { difficulty: d.id });
+      const [p1, p2] = room.players;
+      const levels = [];
+      const verdicts = [];
+      const rounds = [];
+      p1.socket.on("game:round", async (r) => {
+        levels.push(r.level.number);
+        rounds.push(r);
+        const res = await play(ctx, room.code, p1);
+        if (res?.ok) verdicts.push([r.level.number, res.correct, res.reason]);
+      });
+      p2.socket.on("game:round", () => play(ctx, room.code, p2));
+      const started = waitFor(p1.socket, "game:start");
+      const over = waitFor(p1.socket, "game:over", () => true, 140000);
+      const res = await request(room.host.socket, "room:start");
+      assert.equal(res.ok, true, res.error);
+      const start = await started;
+      assert.deepEqual([start.difficulty.id, start.difficulty.lives, start.difficulty.seconds], [d.id, d.lives, d.seconds]);
+      assert.ok(start.players.every((p) => p.lives === d.lives && p.maxLives === d.lives));
+      const summary = await over;
+      assert.deepEqual(levels, Array.from({ length: d.levels }, (_, i) => i + 1));
+      for (const [n, ok, reason] of verdicts) assert.equal(ok, true, `level ${n}: ${reason}`);
+      for (const r of rounds) {
+        assert.equal(r.timeLimitMs, d.seconds * 1000);
+        assert.equal(r.deadline - r.startsAt, d.seconds * 1000, "the deadline is the difficulty's time limit");
+        assert.ok(r.answerAt >= r.startsAt && r.answerAt <= r.deadline - 2500);
+      }
+      // No timers survive a finished match.
+      assert.equal(summary.difficulty.id, d.id);
+      assert.equal(summary.rankings[0].correct, d.levels);
+      assert.equal(summary.rankings[0].mistakes, 0);
+      assert.equal(summary.completed, true);
     });
-    p2.socket.on("game:round", () => play(ctx, room.code, p2));
-    const over = waitFor(p1.socket, "game:over", () => true, 110000);
-    await startGame(ctx, room);
-    const summary = await over;
-    assert.deepEqual(levels, Array.from({ length: 15 }, (_, i) => i + 1));
-    for (const [n, ok, reason] of verdicts) assert.equal(ok, true, `level ${n}: ${reason}`);
-    assert.equal(verdicts.length, 14, "every level except the do-nothing round got an answer");
-    assert.equal(summary.rankings[0].correct, 15);
-    assert.equal(summary.rankings[0].mistakes, 0);
-  });
+  }
 });

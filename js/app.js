@@ -1,17 +1,40 @@
-import { LEVEL_COUNT } from "../shared/levels.js";
-import { isSoloRunning, startGame, stopGame } from "./game.js";
-import { initMultiplayer } from "./multiplayer/index.js";
-import { initMusicControl, startBackgroundMusic } from "./music.js";
-import { initSfxControl } from "./sfx.js";
+// Page router: screens, the difficulty-select screen, and which music context each screen
+// uses. All game logic runs on the server; js/multiplayer/index.js drives solo runs and
+// multiplayer rooms alike.
+import { DEFAULT_DIFFICULTY, DIFFICULTIES, isDifficulty } from "../shared/difficulties.js";
+import { getLevels } from "../shared/levels.js";
+import { initMultiplayer, loadUnlocks } from "./multiplayer/index.js";
+import { initMusicControl, setMusicContext, startBackgroundMusic } from "./music.js";
+import { initSfxControl, sfx } from "./sfx.js";
 
-const screens = ["homeScreen", "gameScreen", "multiScreen", "lobbyScreen", "winnerScreen", "resultScreen"];
+const SCREENS = ["homeScreen", "difficultyScreen", "gameScreen", "multiScreen", "lobbyScreen", "winnerScreen", "resultScreen"];
+// Screens that play the menu playlist. The game screen switches to the difficulty track on
+// game:start; results/winner keep the gameplay track until the player leaves them.
+const MENU_SCREENS = new Set(["homeScreen", "difficultyScreen", "multiScreen", "lobbyScreen"]);
+const DIFFICULTY_KEY = "dpt-difficulty";
+const $ = (id) => document.getElementById(id);
+
+let current = "homeScreen";
 const show = (id) => {
-  screens.forEach((s) => document.getElementById(s).classList.toggle("active", s === id));
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (!SCREENS.includes(id)) return;
+  const changed = id !== current;
+  current = id;
+  SCREENS.forEach((s) => $(s).classList.toggle("active", s === id));
+  if (changed) {
+    const el = $(id);
+    el.classList.remove("screen-enter");
+    void el.offsetWidth;
+    el.classList.add("screen-enter");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  if (MENU_SCREENS.has(id)) {
+    setMusicContext("menu");
+    delete document.body.dataset.difficulty;
+  }
 };
 let toastTimer = null;
 const toast = (message) => {
-  const el = document.getElementById("toast");
+  const el = $("toast");
   el.textContent = message;
   el.classList.add("show");
   clearTimeout(toastTimer);
@@ -20,57 +43,130 @@ const toast = (message) => {
 
 initMusicControl();
 initSfxControl();
-const mp = initMultiplayer({ show, toast });
+const mp = initMultiplayer({ show, toast, onSoloExit: () => openDifficulty() });
 
-function beginSolo() {
+// ---------- difficulty select ----------
+
+let selected = readDifficulty();
+
+function readDifficulty() {
+  try {
+    const v = localStorage.getItem(DIFFICULTY_KEY);
+    return isDifficulty(v) ? v : DEFAULT_DIFFICULTY;
+  } catch {
+    return DEFAULT_DIFFICULTY;
+  }
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function renderDifficultyCards() {
+  const grid = $("difficultyGrid");
+  grid.textContent = "";
+  for (const d of Object.values(DIFFICULTIES)) {
+    const on = d.id === selected;
+    const card = el("button", `difficulty-card diff-${d.id}${on ? " selected" : ""}`);
+    card.type = "button";
+    card.dataset.difficulty = d.id;
+    card.setAttribute("role", "radio");
+    card.setAttribute("aria-checked", String(on));
+    const head = el("div", "difficulty-card-head");
+    head.append(el("span", "difficulty-rank", d.id === "easy" ? "LEVEL I" : d.id === "avg" ? "LEVEL II" : "LEVEL III"), el("b", "difficulty-name", d.name));
+    const stats = el("dl", "difficulty-stats");
+    for (const [label, value] of [["LEVELS", d.levels], ["LIVES", d.lives], ["TIME", `${d.seconds}S`]]) {
+      const box = el("div");
+      box.append(el("dt", "", label), el("dd", "", String(value)));
+      stats.append(box);
+    }
+    const focus = el("ul", "difficulty-focus");
+    for (const f of d.focus) focus.append(el("li", "", f));
+    card.append(head, el("p", "difficulty-tagline", d.tagline), stats, focus);
+    if (d.id === "mentalist") card.append(el("span", "difficulty-warning", "⚠ HARDEST · 2 LIVES"));
+    card.addEventListener("click", () => selectDifficulty(d.id));
+    grid.append(card);
+  }
+}
+
+function renderLevelGrid() {
+  const d = DIFFICULTIES[selected];
+  const unlocked = Math.max(1, Math.min(d.levels, loadUnlocks().progress?.[selected] || 1));
+  $("levelSelectInfo").textContent = `${unlocked} / ${d.levels} UNLOCKED`;
+  const grid = $("levelGrid");
+  grid.textContent = "";
+  for (const level of getLevels(selected)) {
+    const open = level.number <= unlocked;
+    const b = el("button", `level-chip${open ? "" : " locked"}`);
+    b.type = "button";
+    b.disabled = !open;
+    b.dataset.level = String(level.number);
+    b.append(el("b", "", String(level.number).padStart(2, "0")), el("span", "", open ? level.text.type : "LOCKED"));
+    b.setAttribute("aria-label", open ? `Practise level ${level.number}: ${level.text.type}` : `Level ${level.number} is locked`);
+    if (open) b.addEventListener("click", () => startSolo({ level: level.number, button: b }));
+    grid.append(b);
+  }
+}
+
+function selectDifficulty(id) {
+  if (!isDifficulty(id)) return;
+  if (id !== selected) sfx.click();
+  selected = id;
+  try { localStorage.setItem(DIFFICULTY_KEY, id); } catch { /* storage disabled */ }
+  renderDifficultyCards();
+  renderLevelGrid();
+  $("difficultyScreen").dataset.selected = id;
+}
+
+function openDifficulty() {
+  selectDifficulty(selected);
+  show("difficultyScreen");
+}
+
+async function startSolo({ level = null, button = $("difficultyStart") } = {}) {
   startBackgroundMusic();
-  show("gameScreen");
-  startGame(showResults);
+  await mp.startSolo({ difficulty: selected, level, button });
 }
 
-function showResults(result) {
-  const { score, lives, correct, mistakes, levelsCleared } = result;
-  document.getElementById("finalScore").textContent = String(score).padStart(4, "0");
-  document.getElementById("statCleared").textContent = `${levelsCleared}/${LEVEL_COUNT}`;
-  document.getElementById("statCorrect").textContent = String(correct);
-  document.getElementById("statMistakes").textContent = String(mistakes);
-  document.getElementById("resultTitle").textContent = lives <= 0 ? "NICE TRY." : score >= 2900 ? "INSTINCT MASTER." : score >= 2000 ? "NOT BAD." : "YOU SURVIVED.";
-  document.getElementById("resultMessage").textContent = lives <= 0
-    ? "The buttons got the better of you. Run it back."
-    : `You made it through all ${LEVEL_COUNT} levels. Think you can do better?`;
-  show("resultScreen");
-}
+// ---------- wiring ----------
 
-function goHome() {
-  stopGame();
-  show("homeScreen");
-}
-
-document.getElementById("soloStart").addEventListener("click", beginSolo);
-document.getElementById("multiStart").addEventListener("click", () => {
+$("soloStart").addEventListener("click", () => {
+  startBackgroundMusic();
+  openDifficulty();
+});
+$("difficultyBack").addEventListener("click", () => show("homeScreen"));
+$("difficultyStart").addEventListener("click", () => startSolo());
+$("multiStart").addEventListener("click", () => {
   startBackgroundMusic();
   mp.open();
 });
-document.getElementById("backHome").addEventListener("click", () => {
+$("backHome").addEventListener("click", () => {
   if (mp.isInMatch()) mp.leaveMatch();
-  else goHome();
+  else show("homeScreen");
 });
-document.getElementById("multiBack").addEventListener("click", () => show("homeScreen"));
-document.getElementById("playAgain").addEventListener("click", beginSolo);
-document.getElementById("resultHome").addEventListener("click", () => show("homeScreen"));
-document.getElementById("roomCode").addEventListener("input", (e) => {
+$("multiBack").addEventListener("click", () => show("homeScreen"));
+$("playAgain").addEventListener("click", (e) => mp.replaySolo(e.currentTarget));
+$("resultDifficulty").addEventListener("click", openDifficulty);
+$("resultHome").addEventListener("click", () => show("homeScreen"));
+$("roomCode").addEventListener("input", (e) => {
   e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
 });
 document.querySelector(".brand").addEventListener("click", (e) => {
   e.preventDefault();
   if (mp.isInMatch()) return mp.leaveMatch();
   if (mp.isInRoom()) return mp.open();
-  goHome();
+  show("homeScreen");
 });
-// Escape quits solo training only; in multiplayer it would forfeit a live match.
+// Escape quits a solo run (with confirmation); in multiplayer it would forfeit a live match.
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && isSoloRunning()) goHome();
+  if (e.key === "Escape" && mp.isInMatch() && mp.lastSolo()) mp.leaveMatch();
 });
+
+renderDifficultyCards();
+renderLevelGrid();
 
 // Invite links (?join=CODE) open the join form with the code filled in; otherwise a seat
 // saved in this tab (page reload mid-match) is reclaimed automatically.
@@ -79,7 +175,7 @@ const invite = params.get("join");
 if (invite) {
   history.replaceState(null, "", window.location.pathname);
   mp.open(invite);
-  document.getElementById("joinName").focus();
+  $("joinName").focus();
 } else {
   mp.resume();
 }

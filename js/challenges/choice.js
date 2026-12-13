@@ -3,7 +3,9 @@ export default {
   ui: "choice",
   render(spec, ctx) {
     for (const b of spec.buttons) {
-      ctx.area.append(ctx.button(b.color, b.label, () => ctx.submit({ choice: b.id })));
+      const el = ctx.button(b.color, b.label, () => ctx.submit({ choice: b.id }));
+      el.dataset.id = b.id;
+      ctx.area.append(el);
     }
   }
 };

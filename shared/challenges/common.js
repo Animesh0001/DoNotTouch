@@ -1,20 +1,27 @@
 // Helpers shared by challenge types.
 //
 // Challenge contract (see ./index.js):
-//   generate({ level, rng, difficulty }) -> { spec, key, durationMs, minWindowMs }
+//   generate({ level, rng, difficulty, timeLimitMs, memory })
+//       -> { spec, key, durationMs, minWindowMs, remember? }
 //       spec        public data the client renders (safe to send to players)
-//       key         answer key; stays on the server in multiplayer
-//       durationMs  answer window measured from the round start
-//       minWindowMs earliest moment a correct answer is possible (used by SHORT FUSE)
+//       key         answer key; stays on the server
+//       durationMs  answer window from the round start (always timeLimitMs)
+//       minWindowMs earliest moment a correct answer is possible
+//       remember    optional facts stored in the match memory for later rounds
 //   validate({ key, spec, submission, elapsedMs, clientElapsedMs, latencyMs })
 //       -> { valid:false } for malformed input, else { valid:true, correct, reason, bonus? }
 //   timeout({ key, spec }) -> { correct, reason }   (what happens when nobody answers)
 //   solution({ key, spec }) -> short text shown after the round
+//   solve({ key, spec }) -> { submission, atMs } | null   (null = the right move is to do nothing)
+//   candidates({ key, spec }) -> [{ submission, atMs }]   plausible answers; the round is
+//       only sent to players if exactly one of them (the solution) is correct.
 
 // A submission that reaches the server this long before a signal cannot be honest.
 export const EARLY_TOLERANCE_MS = 60;
 // Upper bound of latency we credit back when measuring reaction time.
 export const MAX_LATENCY_CREDIT_MS = 300;
+// Every round leaves at least this long to answer after the answer becomes possible.
+export const MIN_ANSWER_WINDOW_MS = 2500;
 
 export const COLOR_IDS = ["red", "blue", "green", "yellow"];
 export const COLOR_NAMES = { red: "RED", blue: "BLUE", green: "GREEN", yellow: "YELLOW" };
@@ -48,4 +55,9 @@ export function reactionTime({ signalAt, elapsedMs, clientElapsedMs, latencyMs =
 
 export function textBlock(level, overrides = {}) {
   return { ...level.text, ...overrides };
+}
+
+/** Latest moment an "answer becomes possible" event may happen in a round. */
+export function latestOpen(timeLimitMs) {
+  return timeLimitMs - MIN_ANSWER_WINDOW_MS;
 }

@@ -23,7 +23,7 @@ const TWISTED = [
 export default {
   type: "opposite",
 
-  generate({ level, rng, difficulty = 0 }) {
+  generate({ level, rng, difficulty = 0, timeLimitMs }) {
     const [a, b] = shuffle(rng, COLOR_IDS).slice(0, 2);
     const pool = difficulty >= 1 || rng() < 0.6 ? [...BASIC, ...TWISTED] : BASIC;
     const template = pick(rng, pool);
@@ -38,7 +38,7 @@ export default {
         buttons
       },
       key: { answer, literal },
-      durationMs: level.seconds * 1000,
+      durationMs: timeLimitMs,
       minWindowMs: 0
     };
   },
@@ -57,5 +57,13 @@ export default {
 
   solution({ key }) {
     return `PRESS ${COLOR_NAMES[key.answer]} (THE OPPOSITE OF ${COLOR_NAMES[key.literal]})`;
+  },
+
+  solve({ key }) {
+    return { submission: { choice: key.answer }, atMs: 100 };
+  },
+
+  candidates({ spec }) {
+    return spec.buttons.map((b) => ({ submission: { choice: b.id }, atMs: 100 }));
   }
 };

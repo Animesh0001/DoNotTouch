@@ -6,6 +6,7 @@ import { seededRng, shuffle } from "../../shared/rng.js";
 import { pointsFor, reactionBonus, speedBonus } from "../../shared/scoring.js";
 import { rankPlayers } from "../../server/game/ranking.js";
 import { KeyedLimiter, TokenBucket } from "../../server/security/rateLimit.js";
+import { baseProgress, readUnlocks, writeUnlocks } from "../../server/security/unlock.js";
 
 describe("username sanitising", () => {
   it("trims, collapses whitespace and caps at 16 characters", () => {
@@ -41,11 +42,11 @@ describe("scoring", () => {
     assert.equal(speedBonus(4000), 40);
     assert.equal(speedBonus(-5), 0);
   });
-  it("scales base points by difficulty tier", () => {
-    assert.equal(pointsFor({ correct: true, tier: "easy", remainingMs: 0 }), 100);
-    assert.equal(pointsFor({ correct: true, tier: "extreme", remainingMs: 1000 }), 310);
-    assert.equal(pointsFor({ correct: false, tier: "hard", remainingMs: 9000 }), 0);
-    assert.equal(pointsFor({ correct: true, tier: "hard", remainingMs: 9000, bonus: 120 }), 320);
+  it("takes base points from the difficulty, plus speed or reaction bonus", () => {
+    assert.equal(pointsFor({ correct: true, base: 100, remainingMs: 0 }), 100);
+    assert.equal(pointsFor({ correct: true, base: 250, remainingMs: 1000 }), 260);
+    assert.equal(pointsFor({ correct: false, base: 150, remainingMs: 9000 }), 0);
+    assert.equal(pointsFor({ correct: true, base: 150, remainingMs: 9000, bonus: 120 }), 270);
   });
   it("reaction bonus decreases monotonically and is bounded", () => {
     assert.equal(reactionBonus(100), 150);
@@ -124,5 +125,21 @@ describe("rng", () => {
   it("shuffle keeps every element", () => {
     const out = shuffle(seededRng(5), [1, 2, 3, 4, 5]);
     assert.deepEqual([...out].sort(), [1, 2, 3, 4, 5]);
+  });
+});
+
+describe("solo unlock tokens", () => {
+  const secret = "test-secret-0123456789";
+  it("round-trips progress and clamps it to each difficulty's level count", () => {
+    const token = writeUnlocks(secret, { easy: 4, avg: 99, mentalist: 0 });
+    assert.deepEqual(readUnlocks(secret, token), { easy: 4, avg: 12, mentalist: 1 });
+  });
+  it("rejects forged, edited or foreign tokens", () => {
+    const token = writeUnlocks(secret, { easy: 3 });
+    const [body, mac] = token.split(".");
+    const forgedBody = Buffer.from(JSON.stringify({ v: 1, p: { easy: 10, avg: 12, mentalist: 15 } })).toString("base64url");
+    for (const bad of [`${forgedBody}.${mac}`, `${body}.AAAA`, writeUnlocks("other-secret-xxxxxxxx", { easy: 10 }), "", null, 42, "x".repeat(600)]) {
+      assert.deepEqual(readUnlocks(secret, bad), baseProgress());
+    }
   });
 });

@@ -1,11 +1,5 @@
-// Scoring rules. Solo mode runs these in the browser; in multiplayer only the server does.
-
-export const TIERS = {
-  easy: { id: "easy", label: "EASY", points: 100 },
-  medium: { id: "medium", label: "MEDIUM", points: 150 },
-  hard: { id: "hard", label: "HARD", points: 200 },
-  extreme: { id: "extreme", label: "EXTREME", points: 300 }
-};
+// Scoring rules. Only the server runs these (solo and multiplayer); base points per
+// correct answer come from the difficulty (shared/difficulties.js).
 
 export const MAX_REACTION_BONUS = 150;
 
@@ -23,11 +17,10 @@ export function reactionBonus(reactionMs) {
 
 /**
  * Points for a validated answer.
- * @param {{correct:boolean, tier:string, remainingMs:number, bonus?:number|null}} r
+ * @param {{correct:boolean, base:number, remainingMs:number, bonus?:number|null}} r
  */
-export function pointsFor({ correct, tier, remainingMs, bonus = null }) {
+export function pointsFor({ correct, base, remainingMs, bonus = null }) {
   if (!correct) return 0;
-  const base = (TIERS[tier] || TIERS.easy).points;
   const extra = Number.isFinite(bonus) ? Math.max(0, Math.round(bonus)) : speedBonus(remainingMs);
   return base + extra;
 }

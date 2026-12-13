@@ -6,7 +6,7 @@ import { SERVER_URL } from "../config.js";
 const CONNECT_TIMEOUT_MS = 70_000; // free-tier hosts can take ~1 minute to wake up
 const FORWARDED = [
   "room:state", "room:host", "room:kicked", "room:closed", "room:replaced",
-  "game:start", "game:round", "game:submitted", "game:reveal", "game:over"
+  "game:start", "game:round", "game:submitted", "game:reveal", "game:over", "solo:unlock"
 ];
 
 let socket = null;

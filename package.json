@@ -1,6 +1,6 @@
 {
   "name": "dont-press-that",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "DON'T PRESS THAT! — Red Alert edition. Static frontend + Node.js/Socket.IO multiplayer server.",
   "type": "module",

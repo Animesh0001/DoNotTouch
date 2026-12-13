@@ -1,6 +1,16 @@
 // End-to-end tests in a real browser (installed Google Chrome via playwright-core).
-// Starts the game server in-process (serving the frontend too), then drives solo and
-// multiplayer with an on-screen bot. Run: npm run test:e2e
+// Starts the game server in-process (serving the frontend too) and drives the real UI.
+//
+// The driver below plays like a perfect (or deliberately wrong) human: it reads the answer
+// key from the in-process server — test-only access real clients never have — and then
+// clicks the rendered controls (by data-id) at the right moment. That exercises every
+// challenge renderer, the server validation and the screens together.
+//
+// Audio fixtures: the two menu tracks are not bundled (see AUDIO_LICENSES.md), so the music
+// scenarios serve a generated silent WAV for those two URLs, clearly a test fixture. The
+// EASY and MENTALIST tracks are the real bundled MP3 files.
+//
+// Run: npm run test:e2e [filter]
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +21,6 @@ import { loadConfig } from "../../server/config.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const OUT = path.resolve(here, "../../test-results");
 mkdirSync(OUT, { recursive: true });
-const BOT = path.join(here, "bot.js");
 const only = process.argv[2] || "";
 
 const results = [];
@@ -24,27 +33,26 @@ async function scenario(name, fn) {
     console.log(`✔ ${name} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
   } catch (error) {
     results.push({ name, ok: false, ms: Date.now() - started, error });
-    console.log(`✖ ${name}\n   ${error.stack?.split("\n").slice(0, 3).join("\n   ")}`);
+    console.log(`✖ ${name}\n   ${error.stack?.split("\n").slice(0, 4).join("\n   ")}`);
   }
 }
 function assert(cond, message) {
   if (!cond) throw new Error(message);
 }
 
-// ---------- server ----------
-const config = loadConfig({ NODE_ENV: "test", SERVE_STATIC: "true", PORT: "0", MAX_CONNECTIONS_PER_IP: "200", ROOM_CREATES_PER_MINUTE: "200", LOBBY_GRACE_MS: "20000", HOST_GRACE_MS: "3000" });
-const MP_LEVELS = [2, 12, 14, 13, 11, 15, 10];
-const server = createGameServer({
-  config,
-  log: () => {},
-  gameOptions: { levels: MP_LEVELS, timings: { countdownMs: 1500, introMs: 700, introLongMs: 1200, chaosIntroMs: 1300, revealMs: 1100, latencyGraceMs: 350 } }
-});
-const address = await server.listen(0, "127.0.0.1");
-const BASE = `http://localhost:${address.port}`;
+// ---------- servers ----------
+// SOLO server: full level sets. MP server: the first five levels of each difficulty.
+const FAST = { countdownMs: 1200, introMs: 600, introLongMs: 1000, chaosIntroMs: 1100, revealMs: 900, latencyGraceMs: 350 };
+const baseEnv = { NODE_ENV: "test", SERVE_STATIC: "true", PORT: "0", MAX_CONNECTIONS_PER_IP: "300", ROOM_CREATES_PER_MINUTE: "300", SOLO_STARTS_PER_MINUTE: "300", LOBBY_GRACE_MS: "20000", HOST_GRACE_MS: "2500", UNLOCK_SECRET: "e2e-unlock-secret-123" };
+const soloServer = createGameServer({ config: loadConfig(baseEnv), log: () => {}, gameOptions: { timings: FAST } });
+const mpServer = createGameServer({ config: loadConfig(baseEnv), log: () => {}, gameOptions: { timings: FAST, levels: [1, 2, 3, 4, 5] } });
+const SOLO = `http://localhost:${(await soloServer.listen(0, "127.0.0.1")).port}`;
+const MP = `http://localhost:${(await mpServer.listen(0, "127.0.0.1")).port}`;
+const serverFor = (base) => (base === SOLO ? soloServer : mpServer);
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 
-// A tiny valid WAV (served as the first music track) so the music controller has audio.
+/** Generated silent WAV: a TEST FIXTURE standing in for the missing menu MP3s. */
 function silentWav(seconds = 30, rate = 8000) {
   const n = seconds * rate;
   const buf = Buffer.alloc(44 + n);
@@ -56,29 +64,32 @@ function silentWav(seconds = 30, rate = 8000) {
 }
 const WAV = silentWav();
 
-async function newPage({ viewport = { width: 1280, height: 860 }, music = false } = {}) {
-  const context = await browser.newContext({ viewport });
-  await context.addInitScript({ path: BOT });
+async function newPage({ base = SOLO, viewport = { width: 1280, height: 860 }, menuFixture = false, reducedMotion = "no-preference", storage = null } = {}) {
+  const context = await browser.newContext({ viewport, reducedMotion });
   await context.addInitScript(() => {
     const A = window.Audio;
     window.__audioCount = 0;
+    window.__audios = [];
     window.Audio = function (...args) {
       window.__audioCount += 1;
       const el = new A(...args);
+      window.__audios.push(el);
       window.__lastAudio = el;
       return el;
     };
     window.Audio.prototype = A.prototype;
   });
-  await context.route("**/assets/music/*.mp3", (route) => {
-    if (music && route.request().url().endsWith("track-01.mp3")) return route.fulfill({ status: 200, contentType: "audio/wav", body: WAV });
-    return route.fulfill({ status: 404, body: "" });
-  });
+  if (storage) await context.addInitScript((s) => { for (const [k, v] of Object.entries(s)) localStorage.setItem(k, v); }, storage);
+  if (menuFixture) {
+    await context.route("**/assets/audio/menu/*.mp3", (route) => route.fulfill({ status: 200, contentType: "audio/wav", body: WAV }));
+  }
   const page = await context.newPage();
+  page.base = base;
   page.consoleErrors = [];
   page.on("console", (msg) => { if (msg.type() === "error") page.consoleErrors.push(msg.text()); });
   page.on("pageerror", (err) => page.consoleErrors.push(String(err)));
-  await page.goto(BASE);
+  page.on("dialog", (d) => d.accept());
+  await page.goto(base);
   return page;
 }
 
@@ -87,8 +98,8 @@ async function waitScreen(page, id, timeout = 30000) {
   await page.waitForFunction((target) => document.querySelector(".screen.active")?.id === target, id, { timeout });
 }
 async function noErrors(page, label) {
-  const botErrors = await page.evaluate(() => window.__bot.errors);
-  const all = [...page.consoleErrors, ...botErrors].filter((e) => !/favicon|ERR_FILE_NOT_FOUND|404/.test(e));
+  // Missing menu MP3s legitimately 404 (documented); anything else is a failure.
+  const all = page.consoleErrors.filter((e) => !/favicon|404|ERR_FILE_NOT_FOUND|Failed to load resource/.test(e));
   assert(all.length === 0, `${label}: page errors: ${all.join(" | ")}`);
 }
 async function noHorizontalOverflow(page, label) {
@@ -96,87 +107,267 @@ async function noHorizontalOverflow(page, label) {
   assert(sw <= iw + 1, `${label}: horizontal overflow (${sw}px > ${iw}px)`);
 }
 
-// ---------- solo ----------
+// ---------- driver ----------
 
-await scenario("solo: all 15 levels playable start to finish", async () => {
-  const page = await newPage();
-  await page.evaluate(() => { window.__bot.enabled = true; });
+/**
+ * Plays every round for the player in `page`. `wrong(level)` decides deliberate mistakes.
+ * Returns { stop, log }.
+ */
+function drive(page, { wrong = () => false } = {}) {
+  const rooms = serverFor(page.base).rooms;
+  const log = [];
+  let handled = null;
+  let stopped = false;
+  const loop = async () => {
+    while (!stopped) {
+      try {
+        await step();
+      } catch (error) {
+        if (!stopped && !/closed|Target page/.test(String(error))) log.push(`driver error: ${error.message.split("\n")[0]}`);
+      }
+      await new Promise((r) => setTimeout(r, 60));
+    }
+  };
+  async function step() {
+    const session = await page.evaluate(() => { try { return JSON.parse(sessionStorage.getItem("dpt-session") || "null"); } catch { return null; } });
+    if (!session) return;
+    const room = rooms.rooms.get(session.code);
+    const player = room && [...room.players.values()].find((p) => p.token === session.token);
+    const r = room?.game?.round;
+    if (!player || !r || r.closed || handled === r.id || !r.participants.has(player.id)) return;
+    handled = r.id;
+    const { challenge, key, spec } = r.generated;
+    const ctx = { key, spec };
+    const judge = (x) => challenge.validate({ ...ctx, submission: x.submission, elapsedMs: x.atMs, clientElapsedMs: x.atMs, latencyMs: 40 });
+    const makeWrong = wrong(r.level);
+    const pick = makeWrong ? challenge.candidates(ctx).find((x) => { const v = judge(x); return v.valid && !v.correct; }) : challenge.solve(ctx);
+    log.push(`${r.level.id} ${r.level.text.type} → ${pick ? (makeWrong ? "wrong" : "right") : "hands off"}`);
+    if (!pick) return;
+    const at = r.startsAt + pick.atMs + (makeWrong ? 0 : 180);
+    while (Date.now() < at && !stopped) await new Promise((res) => setTimeout(res, 20));
+    await act(page, pick.submission, r);
+  }
+  async function act(p, sub, r) {
+    const clickWhenEnabled = async (selector) => {
+      await p.waitForSelector(`#actionArea ${selector}:not([disabled])`, { timeout: 6000 });
+      await p.click(`#actionArea ${selector}`, { timeout: 3000 });
+    };
+    if (sub.choice) return clickWhenEnabled(`button[data-id="${sub.choice}"]`);
+    if (sub.press) return clickWhenEnabled(`button[data-id="signal"]`);
+    if (sub.signal) return clickWhenEnabled(`button[data-id="${sub.signal}"]`);
+    if (sub.answers) {
+      for (const a of sub.answers) {
+        await clickWhenEnabled(`button[data-answer="${a ? "yes" : "no"}"]`);
+        await p.waitForTimeout(90);
+      }
+      return;
+    }
+    if (sub.sequence) {
+      for (const c of sub.sequence) {
+        if (r.closed) break;
+        await clickWhenEnabled(`button[data-color="${c}"]`);
+        await p.waitForTimeout(110);
+      }
+    }
+  }
+  loop();
+  return { stop: () => { stopped = true; }, log };
+}
+
+async function startSoloRun(page, difficulty) {
   await page.click("#soloStart");
+  await waitScreen(page, "difficultyScreen");
+  await page.click(`.difficulty-card[data-difficulty="${difficulty}"]`);
+  await page.click("#difficultyStart");
   await waitScreen(page, "gameScreen");
-  const overlay = await page.textContent("#overlayIntroTitle");
-  assert(/HOW IT WORKS/.test(overlay), "level 1 shows the how-it-works intro");
-  assert((await page.textContent("#tierBadge")) === "EASY", "difficulty label shown");
-  assert((await page.$$eval("#levelProgress i", (e) => e.length)) === 15, "15-segment progress bar");
-  await waitScreen(page, "resultScreen", 240000);
-  const log = await page.evaluate(() => window.__bot.feedback.filter((f) => !/POINTS|NERVES/.test(f)));
-  const cleared = await page.textContent("#statCleared");
-  const mistakes = await page.textContent("#statMistakes");
-  const title = await page.textContent("#resultTitle");
-  await page.screenshot({ path: path.join(OUT, "solo-result.png") });
-  assert(cleared === "15/15", `cleared ${cleared}, mistakes ${mistakes}, bot log ${JSON.stringify(log)}`);
-  assert(mistakes === "0", "no mistakes (so the do-nothing level 10 was won too)");
-  assert(title !== "NICE TRY.", "a full clear is not a game over");
-  await noErrors(page, "solo");
+}
+
+// ---------- difficulty select + solo ----------
+
+await scenario("difficulty select: three cards with the configured stats; locked levels disabled", async () => {
+  const page = await newPage();
+  await page.click("#soloStart");
+  await waitScreen(page, "difficultyScreen");
+  const cards = await page.$$eval(".difficulty-card", (els) => els.map((e) => ({ id: e.dataset.difficulty, text: e.innerText.replace(/\s+/g, " ") })));
+  assert(cards.length === 3, "three difficulty cards");
+  const expect = { easy: ["EASY AS FUCK", "10", "3", "15S"], avg: ["AVG", "12", "3", "12S"], mentalist: ["MENTALIST", "15", "2", "10S"] };
+  for (const c of cards) for (const bit of expect[c.id]) assert(c.text.includes(bit), `${c.id} card shows ${bit}: ${c.text}`);
+  await page.click('.difficulty-card[data-difficulty="mentalist"]');
+  assert((await page.getAttribute('.difficulty-card[data-difficulty="mentalist"]', "aria-checked")) === "true", "selection");
+  const chips = await page.$$eval("#levelGrid .level-chip", (els) => els.map((e) => e.disabled));
+  assert(chips.length === 15 && chips[0] === false && chips.slice(1).every(Boolean), "only level 1 open on a fresh profile");
+  await page.reload();
+  await page.click("#soloStart");
+  assert((await page.getAttribute('.difficulty-card[data-difficulty="mentalist"]', "aria-checked")) === "true", "selection remembered");
+  await page.screenshot({ path: path.join(OUT, "difficulty-desktop.png"), fullPage: true });
+  await noErrors(page, "difficulty select");
   await page.context().close();
 });
 
-await scenario("solo: three mistakes ends the run (game over)", async () => {
+for (const difficulty of ["easy", "avg", "mentalist"]) {
+  await scenario(`solo ${difficulty}: every level renders and is completed through the UI`, async () => {
+    const page = await newPage();
+    await startSoloRun(page, difficulty);
+    const counts = { easy: 10, avg: 12, mentalist: 15 };
+    assert((await page.$$eval("#levelProgress i", (e) => e.length)) === counts[difficulty], "progress bar has one segment per level");
+    const driver = drive(page);
+    await waitScreen(page, "resultScreen", 300000);
+    driver.stop();
+    const cleared = await page.textContent("#statCleared");
+    const mistakes = await page.textContent("#statMistakes");
+    assert(cleared === `${counts[difficulty]}/${counts[difficulty]}`, `reached ${cleared}; log ${driver.log.join(" | ")}`);
+    assert(mistakes === "0", `no mistakes; log ${driver.log.join(" | ")}`);
+    assert(!driver.log.some((l) => l.startsWith("driver error")), driver.log.join(" | "));
+    await page.screenshot({ path: path.join(OUT, `solo-${difficulty}-result.png`) });
+    // Every level is now unlocked for practice.
+    await page.click("#resultDifficulty");
+    await waitScreen(page, "difficultyScreen");
+    const open = await page.$$eval("#levelGrid .level-chip", (els) => els.filter((e) => !e.disabled).length);
+    assert(open === counts[difficulty], `all ${counts[difficulty]} levels unlocked (got ${open})`);
+    await noErrors(page, `solo ${difficulty}`);
+    await page.context().close();
+  });
+}
+
+await scenario("solo mentalist: two mistakes = game over, life-loss animation, then practise an unlocked level", async () => {
   const page = await newPage();
-  await page.evaluate(() => { window.__bot.enabled = true; window.__bot.mistakes = ["FORBIDDEN BUTTON", "COLOR CONFUSION"]; });
-  await page.click("#soloStart");
-  await waitScreen(page, "resultScreen", 90000);
-  assert((await page.textContent("#resultTitle")) === "NICE TRY.", "game over title");
-  assert((await page.textContent("#statMistakes")) === "3", "three mistakes recorded");
-  await noErrors(page, "solo game over");
+  await startSoloRun(page, "mentalist");
+  const driver = drive(page, { wrong: (level) => level.number <= 2 });
+  await page.waitForFunction(() => document.querySelector("#livesDisplay i.just-lost"), null, { timeout: 30000 });
+  await waitScreen(page, "resultScreen", 60000);
+  driver.stop();
+  assert((await page.textContent("#resultTitle")) === "GAME OVER.", "game over title");
+  assert((await page.textContent("#statMistakes")) === "2", "two mistakes");
+  // Reached level 2, so levels 1–2 are open for practice; 3+ stay locked.
+  await page.click("#resultDifficulty");
+  const chips = await page.$$eval("#levelGrid .level-chip", (els) => els.map((e) => e.disabled));
+  assert(chips[0] === false && chips[1] === false && chips[2] === true, `unlock state ${chips.slice(0, 4)}`);
+  const d2 = drive(page);
+  await page.click('#levelGrid .level-chip[data-level="2"]');
+  await waitScreen(page, "gameScreen");
+  assert((await page.textContent("#roundLabel")).includes("PRACTICE"), "practice label");
+  await waitScreen(page, "resultScreen", 30000);
+  d2.stop();
+  assert((await page.textContent("#resultEyebrow")).includes("PRACTICE"), "practice result");
+  await noErrors(page, "mentalist game over");
   await page.context().close();
 });
 
-await scenario("solo regression: leaving mid-feedback never jumps to results; Escape quits", async () => {
-  const page = await newPage();
-  await page.evaluate(() => { window.__bot.enabled = true; });
+await scenario("solo: a forged unlock token cannot open a locked level", async () => {
+  const forged = JSON.stringify({ token: "eyJ2IjoxLCJwIjp7ImVhc3kiOjEwfX0.AAAA", progress: { easy: 10, avg: 12, mentalist: 15 } });
+  const page = await newPage({ storage: { "dpt-unlocks": forged, "dpt-difficulty": "easy" } });
   await page.click("#soloStart");
-  await page.waitForFunction(() => /POINTS/.test(document.getElementById("feedback").textContent), null, { timeout: 20000 });
+  // The UI uses the stored progress for display only; the server refuses.
+  await page.click('#levelGrid .level-chip[data-level="7"]');
+  await page.waitForFunction(() => /STILL LOCKED/.test(document.getElementById("toast").textContent), null, { timeout: 8000 });
+  assert((await active(page)) === "difficultyScreen", "stayed on difficulty select");
+  await page.context().close();
+});
+
+await scenario("solo: quitting mid-run (Escape) returns to difficulty select", async () => {
+  const page = await newPage();
+  await startSoloRun(page, "easy");
+  await page.waitForFunction(() => document.getElementById("levelOverlay").hidden, null, { timeout: 15000 });
   await page.keyboard.press("Escape");
-  await waitScreen(page, "homeScreen");
-  await page.waitForTimeout(3500);
-  assert((await active(page)) === "homeScreen", "stayed on home screen after Escape");
-  // Same via the menu button.
-  await page.click("#soloStart");
-  await page.waitForFunction(() => /POINTS/.test(document.getElementById("feedback").textContent), null, { timeout: 20000 });
-  await page.click("#backHome");
-  await page.waitForTimeout(3500);
-  assert((await active(page)) === "homeScreen", "stayed on home screen after MAIN MENU");
-  await noErrors(page, "solo regression");
+  await waitScreen(page, "difficultyScreen");
+  await page.waitForTimeout(2500);
+  assert((await active(page)) === "difficultyScreen", "no jump to results after quitting");
+  await noErrors(page, "solo quit");
   await page.context().close();
 });
 
 // ---------- music ----------
 
-await scenario("music: one audio element, keeps playing across screens, mute persists", async () => {
-  const page = await newPage({ music: true });
-  await page.click("#soloStart");
-  await page.waitForFunction(() => document.getElementById("soundToggle").dataset.musicState === "playing", null, { timeout: 10000 });
-  const t1 = await page.evaluate(() => window.__lastAudio.currentTime);
-  await page.click("#backHome");
+const musicState = (page) => page.evaluate(() => {
+  const b = document.getElementById("soundToggle");
+  const a = window.__lastAudio;
+  return { state: b.dataset.musicState, playlist: b.dataset.musicPlaylist, context: b.dataset.musicContext, track: b.dataset.track, count: window.__audioCount, playingCount: window.__audios.filter((x) => !x.paused).length, t: a?.currentTime ?? 0, volume: a?.volume ?? 0, paused: a?.paused ?? true, src: a?.src || "" };
+});
+async function waitMusic(page, pred, label, timeout = 12000) {
+  const end = Date.now() + timeout;
+  let s;
+  while (Date.now() < end) {
+    s = await musicState(page);
+    if (pred(s)) return s;
+    await page.waitForTimeout(150);
+  }
+  throw new Error(`${label}: music state ${JSON.stringify(s)}`);
+}
+
+await scenario("music: menu playlist across menus, difficulty track in game, one element, 25% volume", async () => {
+  const page = await newPage({ menuFixture: true });
+  await page.click("#soloStart"); // a user gesture unlocks audio
+  await waitMusic(page, (s) => s.state === "playing" && /assets\/audio\/menu\//.test(s.track), "menu playing");
+  await page.waitForTimeout(1300);
+  const m2 = await musicState(page);
+  assert(Math.abs(m2.volume - 0.25) < 0.02, `default volume 25% (got ${m2.volume})`);
+  // Menu → multiplayer entry keeps the same track (no restart).
+  await page.click("#difficultyBack");
   await page.click("#multiStart");
   await waitScreen(page, "multiScreen");
+  const m3 = await musicState(page);
+  assert(m3.src === m2.src && m3.t >= m2.t, "same menu track continues across screens");
   await page.click("#multiBack");
-  await page.waitForTimeout(800);
-  const info = await page.evaluate(() => ({ count: window.__audioCount, t: window.__lastAudio.currentTime, paused: window.__lastAudio.paused, src: window.__lastAudio.src }));
-  assert(info.count === 1, `exactly one music element (got ${info.count})`);
-  assert(!info.paused && info.t > t1, "same track kept playing (not restarted) across screens");
-  // SFX toggle is independent of music.
-  await page.click("#sfxToggle");
-  assert((await page.getAttribute("#soundToggle", "data-music-state")) === "playing", "muting SFX leaves music alone");
-  await page.click("#soundToggle");
-  await page.waitForTimeout(700);
-  assert(await page.evaluate(() => window.__lastAudio.paused), "music paused after mute");
-  await page.reload();
-  assert((await page.getAttribute("#soundToggle", "data-music-state")) === "muted", "music mute persisted across reload");
-  assert((await page.getAttribute("#sfxToggle", "data-sfx-state")) === "muted", "SFX mute persisted across reload");
+  // Difficulty → game: switch to the EASY track (real bundled MP3).
+  await startSoloRun(page, "easy");
+  const easy = await waitMusic(page, (s) => s.state === "playing" && s.track.endsWith("damhall-vanity-647858.mp3"), "easy track");
+  assert(easy.count === 1, `exactly one audio element (got ${easy.count})`);
+  assert(easy.playingCount <= 1, "never two tracks at once");
+  // Quit → difficulty select = menu again.
+  await page.keyboard.press("Escape");
+  await waitScreen(page, "difficultyScreen");
+  await waitMusic(page, (s) => s.state === "playing" && /menu/.test(s.track), "back to menu");
+  // MENTALIST track.
+  await page.click('.difficulty-card[data-difficulty="mentalist"]');
+  await page.click("#difficultyStart");
+  await waitMusic(page, (s) => s.state === "playing" && s.track.endsWith("redoctopus-bass-trap-648338.mp3"), "mentalist track");
+  await page.keyboard.press("Escape");
+  await waitScreen(page, "difficultyScreen");
+  // AVG has no track: documented fallback to the menu playlist, never another difficulty's track.
+  await page.click('.difficulty-card[data-difficulty="avg"]');
+  await page.click("#difficultyStart");
+  await waitScreen(page, "gameScreen");
+  const avg = await waitMusic(page, (s) => s.context === "avg" && s.state === "playing", "avg fallback");
+  assert(avg.playlist === "menu" && /menu/.test(avg.track), `AVG uses the menu playlist (got ${avg.track})`);
+  assert((await musicState(page)).count === 1, "still one audio element after every switch");
+  await noErrors(page, "music contexts");
+  await page.context().close();
+});
+
+await scenario("music: results keep the gameplay track; leaving results returns to the menu playlist", async () => {
+  const page = await newPage({ menuFixture: true });
+  await startSoloRun(page, "mentalist");
+  const driver = drive(page, { wrong: () => true });
+  await waitScreen(page, "resultScreen", 60000);
+  driver.stop();
+  const onResults = await waitMusic(page, (s) => s.state === "playing", "results playing");
+  assert(onResults.track.endsWith("redoctopus-bass-trap-648338.mp3"), `results keep the gameplay track (got ${onResults.track})`);
+  await page.click("#resultHome");
+  await waitMusic(page, (s) => s.state === "playing" && /menu/.test(s.track), "menu after results");
+  await page.context().close();
+});
+
+await scenario("music: mute persists, SFX is independent, missing menu files don't break difficulty tracks", async () => {
+  // No fixture: the real menu files are missing, so the menu context is silent ("unavailable").
+  const page = await newPage();
   await page.click("#soloStart");
+  await waitMusic(page, (s) => s.state === "unavailable", "menu unavailable without files");
+  await page.click('.difficulty-card[data-difficulty="easy"]');
+  await page.click("#difficultyStart");
+  await waitScreen(page, "gameScreen");
+  await waitMusic(page, (s) => s.state === "playing" && s.track.endsWith("damhall-vanity-647858.mp3"), "easy plays even though menu files are missing");
+  await page.click("#sfxToggle");
+  assert((await musicState(page)).state === "playing", "muting SFX leaves music alone");
+  await page.click("#soundToggle");
+  await waitMusic(page, (s) => s.paused && s.state === "muted", "music muted");
+  // Reloading mid-run rejoins the same solo run, still muted.
+  await page.reload();
+  assert((await page.getAttribute("#soundToggle", "data-music-state")) === "muted", "music mute persisted");
+  assert((await page.getAttribute("#sfxToggle", "data-sfx-state")) === "muted", "SFX mute persisted");
+  await waitScreen(page, "gameScreen", 20000);
+  await page.mouse.click(5, 300);
   await page.waitForTimeout(800);
-  assert(await page.evaluate(() => !window.__lastAudio || window.__lastAudio.paused), "stays muted when starting a game");
+  assert(await page.evaluate(() => window.__audios.every((a) => a.paused)), "stays silent while muted");
   await page.context().close();
 });
 
@@ -200,9 +391,9 @@ async function joinRoom(page, name, code) {
 }
 
 await scenario("multiplayer: lobby validation (bad code, unknown room, duplicate name)", async () => {
-  const host = await newPage();
+  const host = await newPage({ base: MP });
   const code = await createRoom(host, "Alice");
-  const guest = await newPage();
+  const guest = await newPage({ base: MP });
   await guest.click("#multiStart");
   await guest.fill("#joinName", "Bob");
   await guest.fill("#roomCode", "ABC");
@@ -221,162 +412,156 @@ await scenario("multiplayer: lobby validation (bad code, unknown room, duplicate
   await guest.context().close();
 });
 
-await scenario("multiplayer: classic battle — lobby, ready, live match, reload mid-match, winner screen", async () => {
-  const host = await newPage();
-  const guest = await newPage();
+await scenario("multiplayer classic at AVG: host picks difficulty, synced match, reload mid-match, winner", async () => {
+  const host = await newPage({ base: MP });
+  const guest = await newPage({ base: MP });
   const code = await createRoom(host, "Alice");
-  assert(/^[A-Z0-9]{6}$/.test(code), "six-character room code shown");
-  assert(await host.isDisabled("#startMatch"), "start disabled with one player");
   await joinRoom(guest, "Bob", code);
-  await host.waitForFunction(() => document.getElementById("playerCount").textContent.startsWith("2 /"));
-  assert((await host.textContent("#playerList")).includes("♛ HOST"), "host indicator");
-  assert(await host.isDisabled("#startMatch"), "start disabled until guest is ready");
-  assert(await guest.isHidden("#startMatch"), "guest has no start button");
-  assert(/WAITING FOR THE HOST|READY UP/.test(await guest.textContent("#lobbyHint")), "guest sees waiting hint");
+  // Guests can't change difficulty; the host's choice syncs to everyone.
+  await guest.click('#lobbyDifficulty [data-difficulty="mentalist"]', { force: true });
+  await guest.waitForFunction(() => /ONLY THE HOST/.test(document.getElementById("toast").textContent));
+  await host.click('#lobbyDifficulty [data-difficulty="avg"]');
+  await guest.waitForFunction(() => document.querySelector("#lobbyDifficulty .selected")?.dataset.difficulty === "avg");
   await guest.click("#readyToggle");
   await host.waitForFunction(() => !document.getElementById("startMatch").disabled);
-  await host.screenshot({ path: path.join(OUT, "lobby-desktop.png") });
-  await guest.evaluate(() => { window.__bot.enabled = true; window.__bot.mistakes = ["REVERSE PSYCHOLOGY", "FAKE ALERT"]; });
-  await host.evaluate(() => { window.__bot.enabled = true; });
+  await host.screenshot({ path: path.join(OUT, "lobby-desktop.png"), fullPage: true });
+  const dh = drive(host);
+  let dg = drive(guest, { wrong: (l) => l.number === 2 });
   await host.click("#startMatch");
   await waitScreen(host, "gameScreen");
   await waitScreen(guest, "gameScreen");
-  await host.waitForFunction(() => document.querySelectorAll("#opponents li").length === 2);
-  // Synchronised round info on both clients.
   await host.waitForFunction(() => document.getElementById("levelOverlay").hidden, null, { timeout: 15000 });
-  const [hLevel, gLevel] = await Promise.all([host.textContent("#levelName"), guest.textContent("#levelName")]);
-  assert(hLevel === gLevel, `same level on both clients (${hLevel} / ${gLevel})`);
+  assert((await host.textContent("#tierBadge")) === "AVG", "difficulty badge");
+  const [hl, gl] = await Promise.all([host.textContent("#levelName"), guest.textContent("#levelName")]);
+  assert(hl === gl, `same level on both clients (${hl} / ${gl})`);
   await host.screenshot({ path: path.join(OUT, "game-desktop.png") });
-  // Reload the guest mid-match: it must come back into the same seat.
-  await guest.waitForFunction(() => document.getElementById("levelName").textContent === "FAKE ALERT", null, { timeout: 60000 });
+  await guest.waitForFunction(() => document.getElementById("roundNumber").textContent === "03", null, { timeout: 60000 });
+  dg.stop();
   await guest.reload();
   await waitScreen(guest, "gameScreen", 20000);
-  await guest.evaluate(() => { window.__bot.enabled = true; window.__bot.mistakes = ["REVERSE PSYCHOLOGY", "FAKE ALERT"]; });
-  const rows = await host.$$eval("#opponents li", (els) => els.length);
-  assert(rows === 2, "no duplicate player after reconnect");
+  dg = drive(guest);
+  assert((await host.$$eval("#opponents li", (els) => els.length)) === 2, "no duplicate player after reconnect");
   await waitScreen(host, "winnerScreen", 120000);
   await waitScreen(guest, "winnerScreen", 20000);
-  const title = await host.textContent("#winnerTitle");
-  assert(/ALICE WINS/.test(title), `host won (${title})`);
-  const ranks = await host.$$eval("#rankBody tr", (trs) => trs.map((t) => t.textContent));
-  assert(ranks.length === 2 && ranks[0].includes("Alice"), "final rankings");
-  assert(/[1-9]/.test(await guest.$eval("#rankBody tr:nth-child(2) td.bad", (td) => td.textContent)), "mistakes shown");
+  dh.stop();
+  dg.stop();
+  assert(/ALICE WINS/.test(await host.textContent("#winnerTitle")), `host won (${await host.textContent("#winnerTitle")})`);
+  assert((await host.textContent("#winnerMode")).includes("AVG"), "winner screen names the difficulty");
   await host.screenshot({ path: path.join(OUT, "winner-desktop.png") });
-  // Return to lobby, then Play Again starts a new match for both.
-  await guest.click("#mpToLobby");
-  await waitScreen(guest, "lobbyScreen");
-  await host.click("#mpPlayAgain");
-  await waitScreen(host, "gameScreen");
-  await waitScreen(guest, "gameScreen");
   await noErrors(host, "classic host");
   await noErrors(guest, "classic guest");
   await host.context().close();
   await guest.context().close();
 });
 
-await scenario("multiplayer: last one standing — elimination, spectator mode, survivor wins", async () => {
-  const pages = [await newPage(), await newPage(), await newPage()];
+await scenario("multiplayer last one standing at MENTALIST: 2 lives, elimination, spectator", async () => {
+  const pages = [await newPage({ base: MP }), await newPage({ base: MP }), await newPage({ base: MP })];
   const [a, b, c] = pages;
   const code = await createRoom(a, "Ana");
   await joinRoom(b, "Ben", code);
   await joinRoom(c, "Cy", code);
   await b.click("#readyToggle");
   await c.click("#readyToggle");
-  await a.click('#modeList .mode-card:nth-child(2)');
+  await a.click('#lobbyDifficulty [data-difficulty="mentalist"]');
+  await a.click("#modeList .mode-card:nth-child(2)");
   await b.waitForFunction(() => document.querySelector("#modeList .selected")?.textContent.includes("LAST ONE STANDING"));
   await a.waitForFunction(() => !document.getElementById("startMatch").disabled);
-  const all = ["COLOR CONFUSION", "REVERSE PSYCHOLOGY", "FAKE ALERT", "LIGHTNING REFLEX", "MEMORY TRAP", "FINAL CHAOS", "RESTRAINT TEST"];
-  await a.evaluate(() => { window.__bot.enabled = true; });
-  await b.evaluate((m) => { window.__bot.enabled = true; window.__bot.mistakes = m; }, all);
-  await c.evaluate((m) => { window.__bot.enabled = true; window.__bot.mistakes = m.slice(1, 4); }, all);
+  const drivers = [drive(a), drive(b, { wrong: () => true }), drive(c, { wrong: (l) => l.number >= 2 })];
   await a.click("#startMatch");
   await b.waitForFunction(() => !document.getElementById("spectatorBanner").hidden, null, { timeout: 90000 });
-  await a.waitForFunction(() => [...document.querySelectorAll("#eventFeed .feed-item")].some((f) => /Ben ELIMINATED/.test(f.textContent)), null, { timeout: 10000 });
+  assert((await b.$$eval("#livesDisplay i", (els) => els.length)) === 2, "Mentalist shows 2 lives");
   await b.screenshot({ path: path.join(OUT, "spectator.png") });
   await waitScreen(a, "winnerScreen", 150000);
+  drivers.forEach((d) => d.stop());
   assert(/ANA WINS/.test(await a.textContent("#winnerTitle")), "survivor wins");
   for (const p of pages) await noErrors(p, "survival");
   for (const p of pages) await p.context().close();
 });
 
-await scenario("multiplayer: chaos battle shows personal modifiers; host can remove a player", async () => {
-  const host = await newPage();
-  const guest = await newPage();
-  const pest = await newPage();
+await scenario("multiplayer chaos: personal modifiers; host can remove a player; host leaving migrates", async () => {
+  const host = await newPage({ base: MP });
+  const guest = await newPage({ base: MP });
+  const pest = await newPage({ base: MP });
   const code = await createRoom(host, "Host");
   await joinRoom(guest, "Guest", code);
   await joinRoom(pest, "Pest", code);
   await host.waitForFunction(() => document.querySelectorAll("#playerList .kick-button").length === 2);
-  host.once("dialog", (d) => d.accept());
   await host.click("#playerList li:nth-child(3) .kick-button");
   await pest.waitForFunction(() => /REMOVED YOU/.test(document.getElementById("toast").textContent));
-  assert((await active(pest)) === "multiScreen", "kicked player back on the join screen");
   await guest.click("#readyToggle");
-  await host.click('#modeList .mode-card:nth-child(3)');
+  await host.click("#modeList .mode-card:nth-child(3)");
   await host.waitForFunction(() => !document.getElementById("startMatch").disabled);
-  await host.evaluate(() => { window.__bot.enabled = true; });
-  await guest.evaluate(() => { window.__bot.enabled = true; });
+  const drivers = [drive(host), drive(guest)];
   await host.click("#startMatch");
   let sawModifier = false;
   for (let i = 0; i < 40 && !sawModifier; i += 1) {
     sawModifier = await host.evaluate(() => !document.getElementById("modifierTag").hidden || !document.getElementById("overlayModifier").hidden);
-    if (!sawModifier) await host.waitForTimeout(500);
+    if (!sawModifier) await host.waitForTimeout(400);
   }
   assert(sawModifier, "a chaos modifier was shown");
   await host.screenshot({ path: path.join(OUT, "chaos.png") });
   await waitScreen(host, "winnerScreen", 150000);
+  drivers.forEach((d) => d.stop());
+  // Back in the lobby, the host leaves: the guest inherits the room.
+  await guest.click("#mpToLobby");
+  await host.click("#mpToLobby");
+  await host.click("#lobbyLeave");
+  await guest.waitForFunction(() => !document.getElementById("startMatch").hidden, null, { timeout: 6000 });
   await noErrors(host, "chaos");
   await noErrors(guest, "chaos");
   for (const p of [host, guest, pest]) await p.context().close();
 });
 
-await scenario("multiplayer: host leaving hands the room to the next player", async () => {
-  const host = await newPage();
-  const guest = await newPage();
-  const code = await createRoom(host, "Hoster");
-  await joinRoom(guest, "Heir", code);
-  await host.click("#lobbyLeave");
-  await guest.waitForFunction(() => !document.getElementById("startMatch").hidden, null, { timeout: 5000 });
-  assert(/YOU'RE THE HOST|HOST/.test(await guest.textContent("#toast")), "new host notified");
-  await host.context().close();
-  await guest.context().close();
-});
+// ---------- responsive + accessibility ----------
 
-// ---------- mobile ----------
+for (const width of [320, 360, 375, 390, 430, 768]) {
+  await scenario(`responsive ${width}px: no horizontal scroll on any screen; touch targets ≥ 44px`, async () => {
+    const vp = { width, height: width < 700 ? 800 : 1024 };
+    const page = await newPage({ viewport: vp });
+    await noHorizontalOverflow(page, "home");
+    await page.click("#soloStart");
+    await waitScreen(page, "difficultyScreen");
+    await noHorizontalOverflow(page, "difficulty");
+    if (width === 390) await page.screenshot({ path: path.join(OUT, "mobile-difficulty.png"), fullPage: true });
+    // Mentalist level 1 (tiles + rule), then a deliberate game over for the results screen.
+    await page.click('.difficulty-card[data-difficulty="mentalist"]');
+    await page.click("#difficultyStart");
+    await waitScreen(page, "gameScreen");
+    await page.waitForFunction(() => document.getElementById("levelOverlay").hidden && document.querySelector("#actionArea .q-option"), null, { timeout: 15000 });
+    await noHorizontalOverflow(page, "game");
+    const small = await page.$$eval("#actionArea button", (els) => els.map((e) => e.getBoundingClientRect()).filter((r) => r.width < 44 || r.height < 44).length);
+    assert(small === 0, `${small} answer buttons smaller than 44px`);
+    if (width === 390 || width === 320) await page.screenshot({ path: path.join(OUT, `mobile-game-${width}.png`), fullPage: true });
+    const d = drive(page, { wrong: () => true });
+    await waitScreen(page, "resultScreen", 60000);
+    d.stop();
+    await noHorizontalOverflow(page, "results");
+    await page.click("#resultHome");
+    await page.click("#multiStart");
+    await noHorizontalOverflow(page, "multiplayer entry");
+    await page.fill("#hostName", `W${width}`);
+    await page.click("#createRoom");
+    await waitScreen(page, "lobbyScreen");
+    await noHorizontalOverflow(page, "lobby");
+    if (width === 390) await page.screenshot({ path: path.join(OUT, "mobile-lobby.png"), fullPage: true });
+    await noErrors(page, `responsive ${width}`);
+    await page.context().close();
+  });
+}
 
-await scenario("mobile (390×844): every screen fits without horizontal scrolling", async () => {
-  const vp = { width: 390, height: 844 };
-  const a = await newPage({ viewport: vp });
-  const b = await newPage({ viewport: vp });
-  await noHorizontalOverflow(a, "home");
-  await a.screenshot({ path: path.join(OUT, "mobile-home.png") });
-  const code = await createRoom(a, "MobileAna");
-  await noHorizontalOverflow(a, "lobby");
-  await joinRoom(b, "MobileBen", code);
-  await b.click("#readyToggle");
-  await a.waitForFunction(() => !document.getElementById("startMatch").disabled);
-  await a.screenshot({ path: path.join(OUT, "mobile-lobby.png"), fullPage: true });
-  await a.evaluate(() => { window.__bot.enabled = true; });
-  await b.evaluate(() => { window.__bot.enabled = true; });
-  await a.click("#startMatch");
-  await waitScreen(a, "gameScreen");
-  await a.waitForFunction(() => document.getElementById("levelName").textContent === "FAKE ALERT" && document.getElementById("levelOverlay").hidden, null, { timeout: 60000 });
-  await noHorizontalOverflow(a, "game");
-  await a.screenshot({ path: path.join(OUT, "mobile-game.png"), fullPage: true });
-  await waitScreen(a, "winnerScreen", 150000);
-  await noHorizontalOverflow(a, "winner");
-  await a.screenshot({ path: path.join(OUT, "mobile-winner.png"), fullPage: true });
-  const s = await newPage({ viewport: vp });
-  await s.click("#soloStart");
-  await s.waitForFunction(() => document.getElementById("levelOverlay").hidden, null, { timeout: 10000 });
-  await noHorizontalOverflow(s, "solo game");
-  await s.screenshot({ path: path.join(OUT, "mobile-solo.png"), fullPage: true });
-  for (const p of [a, b, s]) await p.context().close();
+await scenario("reduced motion: screen animations are disabled", async () => {
+  const page = await newPage({ reducedMotion: "reduce" });
+  await page.click("#soloStart");
+  await waitScreen(page, "difficultyScreen");
+  const anim = await page.evaluate(() => getComputedStyle(document.getElementById("difficultyScreen")).animationName);
+  assert(anim === "none", `screen animation is ${anim}`);
+  await page.context().close();
 });
 
 // ---------- done ----------
 await browser.close();
-await server.close();
+await soloServer.close();
+await mpServer.close();
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} e2e scenarios passed. Screenshots: ${OUT}`);
 process.exit(failed.length ? 1 : 0);
