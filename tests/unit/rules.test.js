@@ -143,3 +143,25 @@ describe("solo unlock tokens", () => {
     }
   });
 });
+
+describe("frontend server URL", () => {
+  // js/config.js reads window at import time, so give it a minimal one first.
+  const load = async () => {
+    globalThis.window ??= { location: new URL("http://localhost:3001/"), DPT_ENV: {} };
+    return import("../../js/config.js");
+  };
+  const at = (href) => new URL(href);
+
+  it("flags a deployed page built without DPT_SERVER_URL", async () => {
+    const { isServerUrlMissing } = await load();
+    assert.equal(isServerUrlMissing(at("https://dontouch.vercel.app/"), { SERVER_URL: "" }), true);
+  });
+
+  it("is fine when configured, served by the game server, or on localhost", async () => {
+    const { isServerUrlMissing, resolveServerUrl } = await load();
+    assert.equal(isServerUrlMissing(at("https://x.vercel.app/"), { SERVER_URL: "https://s.onrender.com" }), false);
+    assert.equal(isServerUrlMissing(at("https://s.onrender.com/"), { SAME_ORIGIN: true }), false);
+    assert.equal(isServerUrlMissing(at("http://localhost:8000/"), {}), false);
+    assert.equal(resolveServerUrl(at("https://x.vercel.app/"), { SERVER_URL: "https://s.onrender.com/" }), "https://s.onrender.com");
+  });
+});

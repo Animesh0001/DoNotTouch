@@ -12,4 +12,13 @@ export function resolveServerUrl(loc = window.location, env = window.DPT_ENV || 
   return loc.origin;
 }
 
+// True when the page is hosted somewhere other than the game server (e.g. Vercel) but the
+// build was made without DPT_SERVER_URL. The page's own origin has no Socket.IO server then,
+// so connecting can never work; the UI reports this instead of a generic "unreachable".
+export function isServerUrlMissing(loc = window.location, env = window.DPT_ENV || {}) {
+  if (String(env.SERVER_URL || "").trim() || env.SAME_ORIGIN) return false;
+  return !LOCAL_HOSTS.has(loc.hostname);
+}
+
 export const SERVER_URL = resolveServerUrl();
+export const SERVER_URL_MISSING = isServerUrlMissing();

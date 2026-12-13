@@ -4,7 +4,7 @@
 import { DIFFICULTIES, getDifficulty, isDifficulty } from "../../shared/difficulties.js";
 import { MODES } from "../../shared/modes.js";
 import { normalizeRoomCode, sanitizeName } from "../../shared/protocol.js";
-import { SERVER_URL } from "../config.js";
+import { SERVER_URL, SERVER_URL_MISSING } from "../config.js";
 import { setMusicContext } from "../music.js";
 import { runRound } from "../round.js";
 import { sfx } from "../sfx.js";
@@ -128,6 +128,14 @@ async function ensureConnected(noteId = "serverNoteText") {
   const note = $(noteId);
   const idle = note?.dataset.idle || note?.textContent || "";
   if (note && !note.dataset.idle) note.dataset.idle = idle;
+  if (SERVER_URL_MISSING) {
+    // Deployed without DPT_SERVER_URL: the page's own host has no game server, so don't
+    // pretend it's a temporary outage.
+    console.error("[dpt] No game server configured: set DPT_SERVER_URL to the Render URL in the frontend host's environment variables and redeploy.");
+    if (note) note.textContent = "GAME SERVER NOT CONFIGURED FOR THIS SITE.";
+    ui.toast(errorText("SERVER_NOT_CONFIGURED"));
+    return false;
+  }
   clearTimeout(wakeTimer);
   wakeTimer = setTimeout(() => { if (note) note.textContent = "WAKING UP THE GAME SERVER… THIS CAN TAKE UP TO A MINUTE."; }, 3500);
   try {
