@@ -62,6 +62,7 @@ let volume = 0;
 let fadeFrame = 0;
 let fadeTimer = 0;
 const failedAt = new Map(); // src -> time of last failure
+const diagnosed = new Map(); // src -> { kind: "missing" | "playback", detail } (reported once)
 
 // ---------- preferences ----------
 
@@ -217,11 +218,59 @@ function stopElement() {
 function failTrack(gen, reason = "") {
   if (gen !== generation || !track) return;
   failedAt.set(track.src, Date.now());
-  console.info(`[music] Could not play ${track.src}${reason ? ` (${reason})` : ""}. See AUDIO_LICENSES.md for the expected files.`);
+  diagnose(track, reason);
   track = null;
   generation += 1;
   stopElement();
   sync();
+}
+
+/** Contexts that would play this file (for diagnostics). */
+function contextsUsing(t) {
+  return Object.entries(CONTEXT_PLAYLIST)
+    .filter(([, id]) => PLAYLISTS[id]?.tracks.includes(t))
+    .map(([ctx, id]) => (ctx === "avg" && id !== "avg" ? "avg (temporary fallback)" : ctx));
+}
+
+/**
+ * Works out why a file failed and reports it once, with the fix. A static host that serves
+ * index.html for unknown paths (Vercel does) answers a missing MP3 with "200 text/html", which
+ * the browser only reports as "media error 4"; checking the response tells the two apart.
+ */
+async function diagnose(t, reason) {
+  if (diagnosed.has(t.src)) return;
+  diagnosed.set(t.src, { kind: "playback", detail: reason });
+  let kind = "playback";
+  let detail = reason;
+  try {
+    const res = await fetch(t.src, { method: "HEAD", cache: "no-store" });
+    const type = (res.headers.get("content-type") || "").toLowerCase();
+    if (!res.ok || !/^audio\/|application\/octet-stream/.test(type)) {
+      kind = "missing";
+      detail = `server answered ${res.status} ${type || "(no content-type)"}, not an audio file`;
+    }
+  } catch { /* offline: keep the media error */ }
+  diagnosed.set(t.src, { kind, detail });
+  const used = contextsUsing(t).join(", ");
+  if (kind === "missing") {
+    console.warn(`[music] MISSING FILE: ${t.src} ("${t.title}"): ${detail}. Add the MP3 at exactly that path and redeploy (see AUDIO_LICENSES.md). Silent until then: ${used}. Other music is unaffected.`);
+  } else {
+    console.warn(`[music] Could not play ${t.src} ("${t.title}")${detail ? `: ${detail}` : ""}. Will retry in ${RETRY_FAILED_AFTER_MS / 1000}s. Affects: ${used}.`);
+  }
+}
+
+/** What the music manager knows right now; handy from the browser console. */
+export function getMusicDiagnostics() {
+  return {
+    context,
+    playlist: playlistId,
+    playing: Boolean(audio && !audio.paused && track),
+    track: track?.src || null,
+    muted,
+    unlocked,
+    avgUsesFallback: AVG_USES_FALLBACK,
+    problems: [...diagnosed].map(([src, d]) => ({ src, ...d }))
+  };
 }
 
 // ---------- media events ----------

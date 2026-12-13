@@ -223,6 +223,7 @@ If the Vercel domain changes, update `CORS_ORIGINS` on Render.
 - **Music** (`js/music.js`) uses a single `Audio` element for the whole page. The menu plays a two-track playlist that alternates without repeating a track back to back. A match switches to the difficulty's track when the countdown starts. The results screen keeps the gameplay track until you leave, and going back to the menu returns to the playlist. Switches fade out first, so two tracks never play together. The default volume is 25%, and the mute setting persists (`dpt-music-muted`).
 - **Sound effects** (`js/sfx.js`) are separate: they use Web Audio and have their own toggle (`dpt-sfx-muted`).
 - **Missing files:** the two menu tracks are not in the repo yet. See `assets/audio/menu/README.txt` and [AUDIO_LICENSES.md](AUDIO_LICENSES.md). AVG has no track of its own, so it plays the menu playlist as a documented temporary fallback (`AVG_USES_FALLBACK` in `js/music.js`).
+- **Diagnosing silence:** open the browser console and look for `[music] MISSING FILE: …` warnings. Each one names the exact path, what the server answered and which screens are affected. Vercel answers a missing file with the HTML page (`200 text/html`) instead of a 404, so check the Content-Type, not just the status: `curl -I https://<site>/assets/audio/menu/horror-tension.mp3` must show `audio/mpeg`.
 
 ## Known limitations
 
