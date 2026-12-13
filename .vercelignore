@@ -1,0 +1,10 @@
+# The Socket.IO backend runs on Render, not Vercel. Keep server code, tests and tooling
+# out of the static deployment.
+server
+tests
+test-results
+node_modules
+render.yaml
+eslint.config.js
+.env
+.env.*

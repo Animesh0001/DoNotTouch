@@ -1,0 +1,24 @@
+# Render Blueprint for the persistent Socket.IO game server.
+# Vercel serverless functions cannot hold long-lived WebSocket connections, so the
+# backend runs here as a normal always-on Node web service.
+services:
+  - type: web
+    name: dont-press-that-server
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: TRUST_PROXY
+        value: "true"
+      - key: SERVE_STATIC
+        value: "false"
+      # Your Vercel URL(s), comma-separated, e.g. https://dont-press-that.vercel.app
+      - key: CORS_ORIGINS
+        sync: false

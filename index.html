@@ -18,13 +18,18 @@
       <span class="brand-mark">!</span><span>DON'T PRESS <b>THAT</b><small>RED ALERT EDITION</small></span>
     </a>
     <div class="top-actions">
-      <span class="status"><i></i> SYSTEM ONLINE</span>
+      <span class="status" id="systemStatus" data-state="idle"><i></i> <span id="systemStatusText">SYSTEM ONLINE</span></span>
+      <button class="icon-button sfx-toggle" id="sfxToggle" type="button" aria-label="Mute sound effects" title="Mute sound effects" data-sfx-state="on">
+        <svg class="sfx-icon sfx-icon-on" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6"/><path d="M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+        <svg class="sfx-icon sfx-icon-off" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+      </button>
       <button class="icon-button music-toggle" id="soundToggle" type="button" aria-label="Mute background music" title="Mute background music" data-music-state="ready">
         <svg class="music-icon music-icon-on" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 17.5V5.2l10-2v12.3"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>
         <svg class="music-icon music-icon-off" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 17.5V5.2l10-2v12.3"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/><path class="music-slash" d="M3.5 3.5l17 17"/></svg>
       </button>
     </div>
   </header>
+  <div class="net-banner" id="netBanner" role="status" aria-live="polite" hidden><span class="net-spinner" aria-hidden="true"></span><span id="netBannerText">RECONNECTING TO GAME SERVER…</span></div>
 
   <main>
     <section id="homeScreen" class="screen home-screen active">
@@ -51,24 +56,34 @@
       </div>
       <div class="bottom-strip">
         <div><b>01</b><span>READ THE RULE</span></div><div><b>02</b><span>TRUST NOTHING</span></div><div><b>03</b><span>DON'T PANIC</span></div>
-        <span class="version">PHASE 01 / BUILD 0.1.0</span>
+        <span class="version">PHASE 02 / BUILD 0.2.0</span>
       </div>
     </section>
 
     <section id="gameScreen" class="screen game-screen">
       <div class="game-topline">
         <button class="text-button" id="backHome">← MAIN MENU</button>
-        <div class="round-label">SOLO TRAINING <span>•</span> RED ALERT</div>
-        <div class="round-count">ROUND <b id="roundNumber">01</b><small>/ 10</small></div>
+        <div class="round-label" id="roundLabel">SOLO TRAINING <span>•</span> RED ALERT</div>
+        <div class="round-count"><span id="roundCountLabel">LEVEL</span> <b id="roundNumber">01</b><small id="roundTotal">/ 15</small></div>
+      </div>
+      <div class="level-strip">
+        <span class="tier-badge" id="tierBadge" data-tier="easy">EASY</span>
+        <span class="level-name" id="levelName">FORBIDDEN BUTTON</span>
+        <div class="level-progress" id="levelProgress" role="progressbar" aria-label="Level progress" aria-valuemin="0" aria-valuemax="15" aria-valuenow="1"></div>
+        <span class="level-progress-text" id="levelProgressText">01 / 15</span>
       </div>
       <div class="game-layout">
         <aside class="game-sidebar">
           <div class="stat-card"><span class="stat-label">YOUR SCORE</span><strong id="scoreValue">0000</strong><small>POINTS</small></div>
           <div class="stat-card"><span class="stat-label">LIVES LEFT</span><div class="lives" id="livesDisplay"><i></i><i></i><i></i></div></div>
-          <div class="mini-rule"><span class="mini-rule-icon">!</span><div><b>REMEMBER</b><p>Read carefully. The obvious choice is usually the wrong one.</p></div></div>
+          <div class="mini-rule" id="miniRule"><span class="mini-rule-icon">!</span><div><b>REMEMBER</b><p>Read carefully. The obvious choice is usually the wrong one.</p></div></div>
+          <div class="opponents-card" id="opponentsCard" hidden>
+            <span class="stat-label">STANDINGS <b id="answeredCount"></b></span>
+            <ol class="opponents" id="opponents"></ol>
+          </div>
         </aside>
-        <div class="challenge-panel">
-          <div class="challenge-meta"><span id="roundType">ROUND TYPE / FORBIDDEN BUTTON</span><span class="timer" id="timer">10.0</span></div>
+        <div class="challenge-panel" id="challengePanel">
+          <div class="challenge-meta"><span id="roundType">ROUND TYPE / FORBIDDEN BUTTON</span><span class="modifier-tag" id="modifierTag" hidden></span><span class="timer" id="timer">10.0</span></div>
           <div class="timer-track"><div id="timerBar"></div></div>
           <div class="challenge-content">
             <div class="round-kicker" id="roundKicker">YOUR FIRST TEST</div>
@@ -77,9 +92,23 @@
             <div id="actionArea" class="action-area"></div>
             <div id="feedback" class="feedback" aria-live="polite">WAITING FOR YOUR MOVE…</div>
           </div>
-          <div class="challenge-footer"><span>INSTINCT CHECK <b>ENABLED</b></span><span>DON'T BLINK.</span></div>
+          <div class="challenge-footer"><span>INSTINCT CHECK <b>ENABLED</b></span><span id="footerNote">DON'T BLINK.</span></div>
+          <div class="chaos-layer" id="chaosLayer" aria-hidden="true"></div>
+          <div class="round-stamp" id="roundStamp" aria-hidden="true"></div>
+          <div class="level-overlay" id="levelOverlay" hidden>
+            <div class="overlay-card">
+              <div class="overlay-kicker" id="overlayKicker">LEVEL 01</div>
+              <div class="overlay-tier" id="overlayTier" data-tier="easy">EASY</div>
+              <h3 id="overlayTitle">FORBIDDEN BUTTON</h3>
+              <div class="overlay-intro" id="overlayIntro" hidden><b id="overlayIntroTitle"></b><p id="overlayIntroBody"></p></div>
+              <div class="overlay-modifier" id="overlayModifier" hidden><span>YOUR MODIFIER</span><b id="overlayModifierName"></b><p id="overlayModifierDesc"></p></div>
+              <div class="overlay-count" id="overlayCount"></div>
+            </div>
+          </div>
         </div>
       </div>
+      <div class="spectator-banner" id="spectatorBanner" hidden>YOU'RE OUT — SPECTATING. CHEER LOUDLY.</div>
+      <div class="event-feed" id="eventFeed" aria-live="polite"></div>
     </section>
 
     <section id="multiScreen" class="screen multi-screen">
@@ -87,23 +116,72 @@
       <div class="multi-wrap">
         <div class="eyebrow"><span class="eyebrow-line"></span> BRING YOUR PEOPLE. RUIN YOUR FRIENDSHIPS.</div>
         <h2>PLAY WITH<br><span>YOUR CREW.</span></h2>
-        <p class="multi-intro">Create a room or join one. Multiplayer rooms will connect to the live game server in Phase 2.</p>
+        <p class="multi-intro">Create a private room and share the code, or join a friend's. 2–8 players, three game modes, one server keeping everyone honest.</p>
         <div class="room-options">
           <article class="room-card">
             <div class="room-icon">＋</div><h3>CREATE A ROOM</h3><p>You're the host. Set the chaos in motion.</p>
-            <label for="hostName">YOUR PLAYER NAME</label><input id="hostName" maxlength="16" placeholder="e.g. ButtonDestroyer">
+            <label for="hostName">YOUR PLAYER NAME</label><input id="hostName" maxlength="16" placeholder="e.g. ButtonDestroyer" autocomplete="nickname">
             <button class="button button-primary full" id="createRoom">CREATE ROOM <b>→</b></button>
           </article>
           <article class="room-card">
             <div class="room-icon room-icon-alt">⌁</div><h3>JOIN A ROOM</h3><p>Got a code? Get in before it starts.</p>
-            <label for="joinName">YOUR PLAYER NAME</label><input id="joinName" maxlength="16" placeholder="e.g. DefinitelyNotSus">
+            <label for="joinName">YOUR PLAYER NAME</label><input id="joinName" maxlength="16" placeholder="e.g. DefinitelyNotSus" autocomplete="nickname">
             <label for="roomCode">ROOM CODE</label><input id="roomCode" class="code-input" maxlength="6" placeholder="ABC123" autocomplete="off">
             <button class="button button-secondary full" id="joinRoom">JOIN ROOM <b>→</b></button>
           </article>
         </div>
-        <div class="phase-note"><span>◉</span> MULTIPLAYER UI PREVIEW — REAL-TIME ROOMS ARRIVE IN PHASE 2</div>
+        <div class="phase-note" id="serverNote"><span>◉</span> <b id="serverNoteText">LIVE ROOMS · SERVER-AUTHORITATIVE SCORING</b></div>
       </div>
-      <div id="toast" class="toast" role="status"></div>
+    </section>
+
+    <section id="lobbyScreen" class="screen lobby-screen" aria-labelledby="lobbyHeading">
+      <div class="lobby-wrap">
+        <div class="lobby-head">
+          <button class="text-button" id="lobbyLeave">← LEAVE ROOM</button>
+          <span class="net-pill" id="lobbyNet" data-state="online"><i></i><span>CONNECTED</span></span>
+        </div>
+        <div class="eyebrow"><span class="eyebrow-line"></span> WAITING ROOM</div>
+        <h2 id="lobbyHeading">THE <span>LOBBY.</span></h2>
+        <div class="lobby-grid">
+          <div class="lobby-main">
+            <div class="room-code-box">
+              <div><span class="lobby-label">ROOM CODE</span><strong id="lobbyCode">------</strong></div>
+              <div class="code-actions">
+                <button class="button button-secondary code-copy" id="copyCode" type="button">COPY CODE</button>
+                <button class="button button-secondary code-copy" id="copyLink" type="button">COPY INVITE LINK</button>
+              </div>
+            </div>
+            <div class="lobby-section-head"><span class="lobby-label">PLAYERS</span><b id="playerCount">1 / 8</b></div>
+            <ul class="player-list" id="playerList"></ul>
+          </div>
+          <div class="lobby-side">
+            <div class="lobby-section-head"><span class="lobby-label">GAME MODE</span><b id="modeOwner">HOST PICKS</b></div>
+            <div class="mode-list" id="modeList" role="radiogroup" aria-label="Game mode"></div>
+            <div class="lobby-actions">
+              <button class="button button-secondary full" id="readyToggle" type="button">READY UP <b>✓</b></button>
+              <button class="button button-primary full" id="startMatch" type="button">START MATCH <b>→</b></button>
+              <p class="lobby-hint" id="lobbyHint"><span class="pulse-dot"></span> WAITING FOR HOST…</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="winnerScreen" class="screen winner-screen" aria-labelledby="winnerTitle">
+      <div class="winner-wrap">
+        <div class="eyebrow"><span class="eyebrow-line"></span> <span id="winnerMode">MATCH COMPLETE</span></div>
+        <div class="winner-badge" id="winnerBadge" aria-hidden="true">1</div>
+        <h2 id="winnerTitle">WINNER.</h2>
+        <p id="winnerSub">The last one standing.</p>
+        <div class="table-scroll">
+          <table class="rank-table">
+            <thead><tr><th>#</th><th>PLAYER</th><th>SCORE</th><th>CORRECT</th><th>MISTAKES</th><th>STATUS</th></tr></thead>
+            <tbody id="rankBody"></tbody>
+          </table>
+        </div>
+        <div class="result-actions"><button class="button button-primary" id="mpPlayAgain" type="button">PLAY AGAIN <b>↻</b></button><button class="button button-secondary" id="mpToLobby" type="button">RETURN TO LOBBY</button></div>
+        <p class="lobby-hint" id="winnerHint"></p>
+      </div>
     </section>
 
     <section id="resultScreen" class="screen result-screen">
@@ -113,12 +191,15 @@
         <h2 id="resultTitle">NOT BAD.</h2>
         <p id="resultMessage">You survived the chaos. For now.</p>
         <div class="final-score"><span>FINAL SCORE</span><strong id="finalScore">0000</strong></div>
+        <div class="result-stats"><div><b id="statCleared">0</b><span>LEVELS CLEARED</span></div><div><b id="statCorrect">0</b><span>CORRECT</span></div><div><b id="statMistakes">0</b><span>MISTAKES</span></div></div>
         <div class="result-actions"><button class="button button-primary" id="playAgain">PLAY AGAIN <b>↻</b></button><button class="button button-secondary" id="resultHome">MAIN MENU</button></div>
       </div>
     </section>
   </main>
+  <div id="toast" class="toast" role="status"></div>
 
-  <footer class="site-footer"><span>© 2026 DON'T PRESS THAT!</span><span>BUILT FOR BAD DECISIONS.</span><span>PHASE 01 · FRONTEND PROTOTYPE</span></footer>
+  <footer class="site-footer"><span>© 2026 DON'T PRESS THAT!</span><span>BUILT FOR BAD DECISIONS.</span><span>PHASE 02 · LIVE MULTIPLAYER</span></footer>
+  <script src="js/env.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

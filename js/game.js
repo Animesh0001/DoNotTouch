@@ -1,75 +1,153 @@
-import {rounds, ROUND_COUNT} from "./questions.js";
+// Solo training engine. Plays the 15 shared levels locally, using the same challenge
+// generators, validators and scoring as the multiplayer server.
+//
+// Fixes over the original engine: every timer is tracked and cancelled by stopGame()
+// (stale "wait"/"decoy" timers used to mutate later rounds, and leaving mid-feedback still
+// jumped to the results screen), and the "do nothing" round can now actually be won.
+import { buildRound, LEVEL_COUNT, LEVELS, levelMeta } from "../shared/levels.js";
+import { START_LIVES } from "../shared/protocol.js";
+import { pointsFor } from "../shared/scoring.js";
+import { runRound } from "./round.js";
+import { sfx } from "./sfx.js";
+import * as hud from "./ui/hud.js";
 
-const $ = (id) => document.getElementById(id);
-const colors = ["red","blue","green","yellow"];
-const state = {round:0, score:0, lives:3, timer:null, interval:null, remaining:0, locked:false, sound:false, onFinish:null};
+const INTRO_MS = 1300;
+const INTRO_LONG_MS = 3600;
+const RESULT_MS = 1350;
 
-function playTone(freq=440,duration=.08){
-  if(!state.sound) return;
-  try { const ctx=new (window.AudioContext||window.webkitAudioContext)(); const osc=ctx.createOscillator(); const gain=ctx.createGain(); osc.frequency.value=freq; osc.connect(gain); gain.connect(ctx.destination); gain.gain.value=.035; osc.start(); gain.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+duration); osc.stop(ctx.currentTime+duration); } catch {}
+const state = {
+  running: false,
+  index: 0,
+  score: 0,
+  lives: START_LIVES,
+  correct: 0,
+  mistakes: 0,
+  outcomes: new Map(),
+  timers: new Set(),
+  round: null,
+  onFinish: null,
+  lastTier: null
+};
+
+function later(fn, ms) {
+  const t = setTimeout(() => {
+    state.timers.delete(t);
+    if (state.running) fn();
+  }, ms);
+  state.timers.add(t);
 }
-function shuffle(items){return [...items].sort(()=>Math.random()-.5)}
-function button(color,label=color.toUpperCase(),handler){
-  const el=document.createElement("button"); el.className=`game-action ${color}`; el.textContent=label; el.addEventListener("click",handler); return el;
+
+function clearAll() {
+  for (const t of state.timers) clearTimeout(t);
+  state.timers.clear();
+  state.round?.destroy();
+  state.round = null;
 }
-function updateHud(){
-  $("scoreValue").textContent=String(state.score).padStart(4,"0");
-  $("roundNumber").textContent=String(state.round+1).padStart(2,"0");
-  $("livesDisplay").innerHTML=Array.from({length:3},(_,i)=>`<i class="${i>=state.lives?"lost":""}"></i>`).join("");
+
+const plan = LEVELS.map((l) => ({ tier: l.tier }));
+
+function paintHud() {
+  hud.setScore(state.score);
+  hud.setLives(state.lives);
+  hud.setProgress(plan, state.index, state.outcomes);
 }
-function feedback(message,kind=""){
-  const el=$("feedback"); el.textContent=message; el.className=`feedback ${kind}`;
+
+function playLevel() {
+  const level = LEVELS[state.index];
+  const meta = levelMeta(level);
+  hud.setLevel(meta, state.index, LEVEL_COUNT);
+  paintHud();
+  hud.feedback("GET READY…");
+  hud.paintTimer(0, 1);
+  document.getElementById("actionArea").textContent = "";
+  const tierChanged = state.lastTier && state.lastTier !== level.tier;
+  state.lastTier = level.tier;
+  hud.showOverlay({ level: meta, intro: level.intro || null, kicker: tierChanged ? `DIFFICULTY UP · LEVEL ${String(level.number).padStart(2, "0")}` : null });
+  if (tierChanged) sfx.levelUp();
+  later(() => {
+    hud.hideOverlay();
+    startChallenge(level);
+  }, level.intro ? INTRO_LONG_MS : INTRO_MS);
 }
-function stopClock(){clearInterval(state.interval);state.interval=null}
-function setTimer(seconds){
-  stopClock(); state.remaining=seconds; const total=seconds;
-  const paint=()=>{$("timer").textContent=state.remaining.toFixed(1);$("timerBar").style.width=`${Math.max(0,state.remaining/total*100)}%`;};
-  paint();
-  state.interval=setInterval(()=>{state.remaining=Math.max(0,state.remaining-.1);paint();if(state.remaining<=0){stopClock();if(!state.locked) resolve(false,"TIME'S UP. TOO SLOW.");}},100);
+
+function startChallenge(level) {
+  const generated = buildRound(level, { rng: Math.random });
+  const startsAt = Date.now();
+  const deadline = startsAt + generated.durationMs;
+  let settled = false;
+
+  const settle = (verdict, remainingMs) => {
+    if (settled || !state.running) return null;
+    settled = true;
+    const points = pointsFor({ correct: verdict.correct, tier: level.tier, remainingMs, bonus: verdict.bonus });
+    if (verdict.correct) {
+      state.score += points;
+      state.correct += 1;
+    } else {
+      state.lives -= 1;
+      state.mistakes += 1;
+    }
+    state.outcomes.set(state.index, verdict.correct);
+    paintHud();
+    later(advance, RESULT_MS);
+    return { correct: verdict.correct, reason: verdict.reason, points };
+  };
+
+  state.round = runRound({
+    round: { roundId: `solo-${state.index}`, spec: generated.spec, startsAt, deadline, modifier: null },
+    clock: Date.now,
+    onSubmit: (answer, clientElapsedMs) => {
+      const now = Date.now();
+      const v = generated.challenge.validate({ key: generated.key, spec: generated.spec, submission: answer, elapsedMs: now - startsAt, clientElapsedMs, latencyMs: 0 });
+      if (!v.valid) return null;
+      return settle(v, deadline - now);
+    },
+    onExpire: () => {
+      const t = generated.challenge.timeout({ key: generated.key, spec: generated.spec });
+      const result = settle({ ...t, bonus: null }, 0);
+      if (result) state.round?.showResult({ ...result, timedOut: true });
+    }
+  });
 }
-function finishRound(success,message){
-  if(state.locked)return;state.locked=true;stopClock();
-  const area=$("actionArea");area.querySelectorAll("button").forEach(b=>b.disabled=true);
-  if(success){const bonus=Math.max(0,Math.ceil(state.remaining*10));state.score+=100+bonus;feedback(`${message} +${100+bonus} POINTS`,"good");playTone(660,.12);}
-  else{state.lives--;feedback(message,"bad");playTone(150,.2);}
-  updateHud();
-  setTimeout(()=>{if(state.lives<=0||state.round>=ROUND_COUNT-1)state.onFinish?.();else{state.round++;loadRound();}},1050);
+
+function advance() {
+  state.round?.destroy();
+  state.round = null;
+  if (state.lives <= 0 || state.index >= LEVEL_COUNT - 1) return finish();
+  state.index += 1;
+  playLevel();
 }
-function resolve(success,message){finishRound(success,message)}
-function renderButtons(mode){
-  const area=$("actionArea");area.innerHTML="";
-  const add=(c,label,fn)=>area.append(button(c,label,fn));
-  switch(mode){
-    case "forbidden": shuffle(colors).forEach(c=>add(c,c.toUpperCase(),()=>resolve(c!=="red",c==="red"?"YOU PRESSED RED. ELIMINATED":"GOOD INSTINCT. RED WAS THE TRAP.")));break;
-    case "color": colors.forEach(c=>add(c,c.toUpperCase(),()=>resolve(c==="blue",c==="blue"?"CLEAN HIT.":"WRONG COLOR.")));break;
-    case "wait":
-      add("red","WAIT…",()=>resolve(false,"TOO EARLY. PATIENCE IS A SKILL."));
-      setTimeout(()=>{if(!state.locked){const b=area.querySelector(".game-action.red");if(b){b.className="game-action green";b.textContent="GO!";b.onclick=()=>resolve(true,"PERFECT TIMING.");}}},2200);break;
-    case "avoid": colors.forEach(c=>add(c,c.toUpperCase(),()=>resolve(c!==rounds[state.round].target,c===rounds[state.round].target?"THAT WAS THE FORBIDDEN COLOR.":"NICE. YOU AVOIDED THE TRAP.")));break;
-    case "quick": add("green","PRESS NOW",()=>resolve(true,"FAST AND ACCURATE."));add("red","NOT THIS",()=>resolve(false,"DISTRACTION GOT YOU."));break;
-    case "reverse": colors.forEach(c=>add(c,c.toUpperCase(),()=>resolve(c==="green",c==="green"?"YOU SAW THROUGH THE TRICK.":"THE WORDS GOT YOU.")));break;
-    case "decoy":
-      add("green","GO!",()=>resolve(false,"THAT WAS A DECOY."));
-      setTimeout(()=>{if(!state.locked){const b=area.querySelector(".game-action.green");if(b){b.className="game-action blue";b.textContent="NOW!";b.onclick=()=>resolve(true,"YOU WAITED FOR THE REAL SIGNAL.");}}},3000);break;
-    case "quickblue": add("blue","PRESS NOW",()=>resolve(true,"BULLSEYE."));add("yellow","DISTRACTION",()=>resolve(false,"DISTRACTION GOT YOU."));break;
-    case "still":
-      add("red","DON'T",()=>resolve(false,"YOU COULDN'T RESIST."));
-      add("green","PRESS",()=>resolve(false,"YOU COULDN'T RESIST."));
-      break;
-  }
+
+function finish() {
+  const onFinish = state.onFinish;
+  const result = {
+    score: state.score,
+    lives: state.lives,
+    correct: state.correct,
+    mistakes: state.mistakes,
+    levelsCleared: state.correct,
+    completed: state.lives > 0
+  };
+  stopGame();
+  onFinish?.(result);
 }
-function loadRound(){
-  state.locked=false;const r=rounds[state.round];updateHud();
-  $("roundType").textContent=`ROUND TYPE / ${r.type}`;
-  $("roundKicker").textContent=r.kicker;
-  $("instruction").innerHTML=`${r.title}<br><span>${r.highlight}</span>`;
-  $("subInstruction").textContent=r.sub;
-  feedback("WAITING FOR YOUR MOVE…");
-  renderButtons(r.mode);
-  setTimer(r.seconds);
+
+export function startGame(onFinish) {
+  stopGame();
+  Object.assign(state, { running: true, index: 0, score: 0, lives: START_LIVES, correct: 0, mistakes: 0, outcomes: new Map(), onFinish, lastTier: null });
+  hud.resetBoard();
+  hud.setHeader({ label: ["SOLO TRAINING", "RED ALERT"] });
+  hud.setSidebarMode(false);
+  hud.setFooterNote("DON'T BLINK.");
+  playLevel();
 }
-export function startGame(onFinish){
-  state.round=0;state.score=0;state.lives=3;state.onFinish=onFinish;loadRound();
+
+export function stopGame() {
+  state.running = false;
+  clearAll();
+  hud.hideOverlay();
 }
-export function toggleSound(){state.sound=!state.sound;return state.sound}
-export function stopGame(){stopClock()}
+
+export function isSoloRunning() {
+  return state.running;
+}
