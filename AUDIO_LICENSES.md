@@ -11,11 +11,10 @@ files and need no licence.
 
 | Context | File | In repo? | Licence status |
 |---|---|---|---|
-| Menu playlist | `assets/audio/menu/suspense-tension-background.mp3` | **No (missing)** | Not checked: the file has not been supplied |
-| Menu playlist | `assets/audio/menu/horror-tension.mp3` | **No (missing)** | Not checked: the file has not been supplied |
-| EASY AS FUCK | `assets/audio/difficulty/damhall-vanity-647858.mp3` | Yes | Probably Pixabay Content License (see "Open questions") |
-| AVG | none, plays the menu playlist as a temporary fallback | n/a | n/a |
-| MENTALIST | `assets/audio/difficulty/redoctopus-bass-trap-648338.mp3` | Yes | Probably Pixabay Content License (see "Open questions") |
+| Main menu | `assets/audio/menu/suspense-tension-background.mp3` | **No (missing)** | Cannot verify until the exact MP3/source is supplied |
+| EASY AS FUCK | `assets/audio/difficulty/damhall-vanity-647858.mp3` | Yes | Matching Pixabay track page identifies Pixabay Content License; Content ID registered |
+| TOUGH LUCK | `assets/audio/difficulty/avg/horror-tension.mp3` | **No (missing)** | Cannot verify until the exact MP3/source is supplied |
+| MENTALIST | `assets/audio/difficulty/redoctopus-bass-trap-648338.mp3` | Yes | Matching Pixabay track page identifies Pixabay Content License; Content ID registered |
 
 ## Pixabay Content License: what was checked
 
@@ -32,7 +31,7 @@ It says:
 Only the points above were recorded. Read the full licence at
 https://pixabay.com/service/license/ for the exact terms, such as the rules on commercial
 use and endorsement. Licences can change, so re-check before release and record the date.
-The summary was read on 2026-12-13.
+The matching track pages were re-checked on 2026-12-14: [Vanity by DamHall](https://pixabay.com/music/rock-vanity-647858/) and [Bass Trap by RedOctopus](https://pixabay.com/music/trap-bass-trap-648338/). Both identify the Pixabay Content License and show Content ID registration. Keep the supplied-file source evidence with the project.
 
 ## Files in the repository
 
@@ -50,20 +49,8 @@ The summary was read on 2026-12-13.
 
 ## Open questions (must be resolved by the project owner)
 
-1. **Individual track pages were not checked.** Both supplied files use Pixabay's download naming pattern (`author-title-id.mp3`), so they almost certainly came from Pixabay under the Pixabay Content License. However, their Pixabay pages could not be opened during development because Pixabay blocks automated access. That means the author, title, page URL and licence for each track have **not** been individually confirmed. To close this:
-   - open each track's page on pixabay.com, for example by searching for the numeric id 647858 or 648338;
-   - check that the author and title match and that the page shows the Pixabay Content License;
-   - add the page URL and the date to the sections above.
-2. **The menu tracks are missing.** Pixabay's "Suspense Tension Background" and "Horror Tension" were requested for the menu playlist but could not be downloaded, for the same reason. Several Pixabay tracks share those titles, so the exact track (author and id) has to be chosen by the project owner. Then:
-   - save the files as `assets/audio/menu/suspense-tension-background.mp3` and `assets/audio/menu/horror-tension.mp3`;
-   - add a section above for each with its author, page URL, size and SHA-256.
-
-   Until then the menu (and AVG, see below) play no music. Everything else works normally.
-3. **AVG has no track.** AVG plays the menu playlist (`CONTEXT_PLAYLIST.avg = "menu"`, `AVG_USES_FALLBACK` in `js/music.js`) rather than borrowing another difficulty's track. To give AVG its own track:
-   - add the file under `assets/audio/difficulty/`;
-   - add an `avg` entry to `TRACKS` and `PLAYLISTS`;
-   - set `CONTEXT_PLAYLIST.avg = "avg"`;
-   - record its licence here.
+1. **Two requested MP3s are missing.** Provide the exact files `assets/audio/menu/suspense-tension-background.mp3` and `assets/audio/difficulty/avg/horror-tension.mp3`. A title alone does not identify a recording; search results contain multiple "Horror Tension" tracks. Include each track's source page URL and download evidence so its license can be checked, then record its size and SHA-256 here.
+2. **Release checks:** re-check the [Pixabay Content License](https://pixabay.com/service/license/) before release. The two existing Pixabay tracks show Content ID registration, which may result in automated claims on video or stream captures even when the use is licensed.
 
 ## Redistribution note
 

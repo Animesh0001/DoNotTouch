@@ -1,7 +1,7 @@
 // Page router: screens, the difficulty-select screen, and which music context each screen
 // uses. All game logic runs on the server; js/multiplayer/index.js drives solo runs and
 // multiplayer rooms alike.
-import { DEFAULT_DIFFICULTY, DIFFICULTIES, isDifficulty } from "../shared/difficulties.js";
+import { DIFFICULTIES, isDifficulty } from "../shared/difficulties.js";
 import { getLevels } from "../shared/levels.js";
 import { initMultiplayer, loadUnlocks } from "./multiplayer/index.js";
 import { initMusicControl, setMusicContext, startBackgroundMusic } from "./music.js";
@@ -46,15 +46,19 @@ initSfxControl();
 const mp = initMultiplayer({ show, toast, onSoloExit: () => openDifficulty() });
 
 // ---------- difficulty select ----------
+// Cards only select. A run starts from the Play button (or a practice level chip), and both
+// go through startSolo().
 
+// null until the player picks a difficulty; the last pick is remembered between visits.
 let selected = readDifficulty();
+let starting = false;
 
 function readDifficulty() {
   try {
     const v = localStorage.getItem(DIFFICULTY_KEY);
-    return isDifficulty(v) ? v : DEFAULT_DIFFICULTY;
+    return isDifficulty(v) ? v : null;
   } catch {
-    return DEFAULT_DIFFICULTY;
+    return null;
   }
 }
 
@@ -69,12 +73,10 @@ function renderDifficultyCards() {
   const grid = $("difficultyGrid");
   grid.textContent = "";
   for (const d of Object.values(DIFFICULTIES)) {
-    const on = d.id === selected;
-    const card = el("button", `difficulty-card diff-${d.id}${on ? " selected" : ""}`);
+    const card = el("button", `difficulty-card diff-${d.id}`);
     card.type = "button";
     card.dataset.difficulty = d.id;
     card.setAttribute("role", "radio");
-    card.setAttribute("aria-checked", String(on));
     const head = el("div", "difficulty-card-head");
     head.append(el("span", "difficulty-rank", d.id === "easy" ? "LEVEL I" : d.id === "avg" ? "LEVEL II" : "LEVEL III"), el("b", "difficulty-name", d.name));
     const stats = el("dl", "difficulty-stats");
@@ -87,9 +89,42 @@ function renderDifficultyCards() {
     for (const f of d.focus) focus.append(el("li", "", f));
     card.append(head, el("p", "difficulty-tagline", d.tagline), stats, focus);
     if (d.id === "mentalist") card.append(el("span", "difficulty-warning", "⚠ HARDEST · 2 LIVES"));
+    const badge = el("span", "difficulty-selected", "✓ SELECTED");
+    badge.setAttribute("aria-hidden", "true"); // aria-checked already says it
+    card.append(badge);
     card.addEventListener("click", () => selectDifficulty(d.id));
     grid.append(card);
   }
+}
+
+/** Reflects `selected` on the existing cards (so keyboard focus survives), Play and practice. */
+function renderSelection() {
+  const cards = [...$("difficultyGrid").children];
+  cards.forEach((card, i) => {
+    const on = card.dataset.difficulty === selected;
+    card.classList.toggle("selected", on);
+    card.setAttribute("aria-checked", String(on));
+    // Radio group: one tab stop, arrow keys move between cards.
+    card.tabIndex = on || (!selected && i === 0) ? 0 : -1;
+  });
+  $("difficultyActions").hidden = !selected;
+  $("levelSelect").hidden = !selected;
+  if (!selected) return;
+  const label = $("difficultyStart").querySelector("span"); // absent while it reads CONNECTING…
+  if (label) label.textContent = `PLAY ${DIFFICULTIES[selected].name}`;
+  renderLevelGrid();
+}
+
+function onDifficultyKey(e) {
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  if (!step || e.altKey || e.ctrlKey || e.metaKey) return;
+  const cards = [...$("difficultyGrid").children];
+  const from = cards.indexOf(e.target.closest(".difficulty-card"));
+  if (from < 0) return;
+  e.preventDefault();
+  const next = cards[(from + step + cards.length) % cards.length];
+  selectDifficulty(next.dataset.difficulty);
+  if (next.tabIndex === 0) next.focus();
 }
 
 function renderLevelGrid() {
@@ -112,23 +147,28 @@ function renderLevelGrid() {
 }
 
 function selectDifficulty(id) {
-  if (!isDifficulty(id)) return;
+  // The server already has the chosen difficulty once a start is in flight.
+  if (starting || !isDifficulty(id)) return;
   if (id !== selected) sfx.click();
   selected = id;
   try { localStorage.setItem(DIFFICULTY_KEY, id); } catch { /* storage disabled */ }
-  renderDifficultyCards();
-  renderLevelGrid();
-  $("difficultyScreen").dataset.selected = id;
+  renderSelection();
 }
 
 function openDifficulty() {
-  selectDifficulty(selected);
+  renderSelection();
   show("difficultyScreen");
 }
 
 async function startSolo({ level = null, button = $("difficultyStart") } = {}) {
+  if (starting || !selected) return;
+  starting = true;
   startBackgroundMusic();
-  await mp.startSolo({ difficulty: selected, level, button });
+  try {
+    await mp.startSolo({ difficulty: selected, level, button });
+  } finally {
+    starting = false;
+  }
 }
 
 // ---------- wiring ----------
@@ -138,6 +178,7 @@ $("soloStart").addEventListener("click", () => {
   openDifficulty();
 });
 $("difficultyBack").addEventListener("click", () => show("homeScreen"));
+$("difficultyGrid").addEventListener("keydown", onDifficultyKey);
 $("difficultyStart").addEventListener("click", () => startSolo());
 $("multiStart").addEventListener("click", () => {
   startBackgroundMusic();
@@ -166,7 +207,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 renderDifficultyCards();
-renderLevelGrid();
+renderSelection();
 
 // Invite links (?join=CODE) open the join form with the code filled in; otherwise a seat
 // saved in this tab (page reload mid-match) is reclaimed automatically.

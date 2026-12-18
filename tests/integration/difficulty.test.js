@@ -119,6 +119,45 @@ describe("lives and knock-outs follow the difficulty", () => {
   });
 });
 
+describe("the Mentalist clock really runs for 15 seconds", () => {
+  let ctx;
+  before(async () => { ctx = await startServer({ gameOptions: { levels: [1] } }); });
+  after(async () => { await ctx.stop(); });
+
+  it("multiplayer: one shared deadline, an answer at 12 s counts, silence times out at 15 s", { timeout: 40000 }, async () => {
+    const room = await setupMatch(ctx, 1, { difficulty: "mentalist" });
+    const [p1, p2] = room.players;
+    const rounds = Promise.all([p1, p2].map((p) => waitFor(p.socket, "game:round")));
+    const revealed = waitFor(p1.socket, "game:reveal", () => true, 25000).then((rev) => ({ rev, at: Date.now() }));
+    await request(room.host.socket, "room:start");
+    const [r1, r2] = await rounds;
+    assert.deepEqual([r2.startsAt, r2.deadline, r2.timeLimitMs], [r1.startsAt, r1.deadline, r1.timeLimitMs], "same clock for everyone");
+    assert.equal(r1.deadline - r1.startsAt, 15000);
+    const a = answerFor(ctx.rooms, room.code);
+    await sleep(r1.startsAt + 12000 - Date.now());
+    const res = await request(p1.socket, "game:answer", { roundId: a.roundId, answer: a.answer, clientElapsedMs: 12000 });
+    assert.equal(res.ok && res.correct, true, JSON.stringify(res));
+    assert.ok(res.points >= 250 && res.points <= 280, `250 base plus the bonus for the ~3 s left (got ${res.points})`);
+    const { rev, at } = await revealed;
+    assert.ok(at >= r1.deadline && at < r1.deadline + 1000, `closed ${at - r1.startsAt} ms after the start`);
+    assert.deepEqual(rev.lifeLost, [p2.playerId], "only the silent player loses a life");
+    const late = await request(p2.socket, "game:answer", { roundId: a.roundId, answer: a.answer, clientElapsedMs: 14000 });
+    assert.equal(late.ok, false, "an answer after the deadline is refused, whatever time the client claims");
+  });
+
+  it("solo: silence costs a life at 15 s, not before", { timeout: 40000 }, async () => {
+    const socket = await ctx.connect();
+    const round = waitFor(socket, "game:round");
+    const revealed = waitFor(socket, "game:reveal", () => true, 25000).then((rev) => ({ rev, at: Date.now() }));
+    assert.equal((await request(socket, "solo:start", { difficulty: "mentalist" })).ok, true);
+    const r = await round;
+    assert.equal(r.deadline - r.startsAt, 15000);
+    const { rev, at } = await revealed;
+    assert.ok(at >= r.deadline && at < r.deadline + 1000, `closed ${at - r.startsAt} ms after the start`);
+    assert.equal(rev.lifeLost.length, 1);
+  });
+});
+
 describe("large rooms and host loss mid-match", () => {
   let ctx;
   before(async () => { ctx = await startServer({ gameOptions: { levels: [1, 2, 3] } }); });
@@ -183,7 +222,7 @@ describe("solo runs are server-authoritative", () => {
     assert.equal(res.room.solo, true);
     const start = await started;
     assert.equal(start.mode, "solo");
-    assert.deepEqual([start.difficulty.lives, start.difficulty.seconds, start.totalRounds], [2, 10, 15]);
+    assert.deepEqual([start.difficulty.lives, start.difficulty.seconds, start.totalRounds], [2, 15, 15]);
     assert.equal(start.plan[0].number, 1);
     const summary = await over;
     assert.equal(summary.completed, false);

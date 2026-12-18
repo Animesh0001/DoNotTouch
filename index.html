@@ -59,6 +59,7 @@
         <span class="version">PHASE 03 / BUILD 0.3.0</span>
       </div>
     </section>
+    <p class="home-credit"><span>CREATED BY ARR0W</span></p>
 
     <section id="difficultyScreen" class="screen difficulty-screen" aria-labelledby="difficultyHeading">
       <button class="text-button back-link" id="difficultyBack" type="button">← MAIN MENU</button>
@@ -66,15 +67,15 @@
         <div class="eyebrow"><span class="eyebrow-line"></span> SOLO RUN · CHOOSE YOUR PAIN</div>
         <h2 id="difficultyHeading">PICK YOUR <span>DIFFICULTY.</span></h2>
         <div class="difficulty-grid" id="difficultyGrid" role="radiogroup" aria-label="Difficulty"></div>
-        <div class="level-select" id="levelSelect">
+        <div class="difficulty-actions" id="difficultyActions" hidden>
+          <button class="button button-primary play-button" id="difficultyStart" type="button"><span>PLAY NOW</span><b aria-hidden="true">→</b></button>
+          <p class="phase-note"><span>◉</span> <b id="soloServerNote">EVERY ANSWER IS CHECKED BY THE GAME SERVER</b></p>
+        </div>
+        <div class="level-select" id="levelSelect" hidden>
           <div class="lobby-section-head"><span class="lobby-label">PRACTISE A LEVEL</span><b id="levelSelectInfo">1 / 10 UNLOCKED</b></div>
           <div class="level-grid" id="levelGrid"></div>
           <p class="level-note">Full runs always start at level 1. Levels you reach in a full run unlock here for practice.</p>
         </div>
-        <div class="difficulty-actions">
-          <button class="button button-primary" id="difficultyStart" type="button"><span>START FULL RUN</span><b>→</b></button>
-        </div>
-        <p class="phase-note"><span>◉</span> <b id="soloServerNote">EVERY ANSWER IS CHECKED BY THE GAME SERVER</b></p>
       </div>
     </section>
 

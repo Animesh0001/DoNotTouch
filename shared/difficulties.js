@@ -17,10 +17,10 @@ export const DIFFICULTIES = {
     focus: ["Simple instructions", "Reaction", "Patterns", "Short memory"]
   },
   avg: {
-    id: "avg",
-    key: "AVG",
-    name: "AVG",
-    short: "AVG",
+    id: "avg", // internal id, kept so saved progress, unlock tokens and file paths still work
+    key: "TOUGH_LUCK",
+    name: "TOUGH LUCK",
+    short: "TOUGH LUCK",
     levels: 12,
     lives: 3,
     seconds: 12,
@@ -36,7 +36,7 @@ export const DIFFICULTIES = {
     short: "MENTALIST",
     levels: 15,
     lives: 2,
-    seconds: 10,
+    seconds: 15,
     points: 250,
     music: "mentalist",
     tagline: "Conditional logic, rule switches and memory across rounds. Two lives.",

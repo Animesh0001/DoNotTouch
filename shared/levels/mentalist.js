@@ -1,4 +1,4 @@
-// MENTALIST — 15 levels, 2 lives, 10 s per level (see shared/difficulties.js).
+// MENTALIST — 15 levels, 2 lives, 15 s per level (see shared/difficulties.js).
 // Multi-step logic, cross-round memory, hidden rules, symbol mapping, attention switching,
 // reversed logic, deceptive distractions and combined information.
 // `plantVault: true` shows a vault code during that round; a later "vault" level asks for it.
@@ -7,7 +7,7 @@ export default [
   {
     type: "logic",
     text: { type: "TRIPLE RULE", kicker: "NO MARGIN", title: "EVERY CONDITION", highlight: "AT ONCE.", sub: "One tile. Several conditions." },
-    intro: { title: "MENTALIST", body: "Ten seconds. Two lives. Every rule means exactly what it says." },
+    intro: { title: "MENTALIST", body: "Fifteen seconds. Two lives. Every rule means exactly what it says." },
     params: { tier: "mentalist", count: 6 }
   },
   {

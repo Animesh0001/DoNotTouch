@@ -3,9 +3,9 @@
 // One HTMLAudioElement for the lifetime of the page; screens never create their own. The
 // app tells the manager which *context* it is in (menu or a difficulty) and the manager
 // decides what plays:
-//   menu       → the menu playlist, alternating randomly with no immediate repeat
+//   menu       → Suspense Tension Background (loops)
 //   easy       → the EASY AS FUCK track (loops)
-//   avg        → no track supplied yet: TEMPORARY FALLBACK to the menu playlist (see below)
+//   avg        → Horror Tension (loops)
 //   mentalist  → the MENTALIST track (loops)
 // Switching context fades the current track out before the next one starts, so two tracks
 // never play at once. A context that resolves to the playlist already playing continues
@@ -20,22 +20,20 @@
 
 export const TRACKS = {
   menuSuspense: { title: "Suspense Tension Background", src: "assets/audio/menu/suspense-tension-background.mp3" },
-  menuHorror: { title: "Horror Tension", src: "assets/audio/menu/horror-tension.mp3" },
   easy: { title: "Vanity (damhall)", src: "assets/audio/difficulty/damhall-vanity-647858.mp3" },
+  avg: { title: "Horror Tension", src: "assets/audio/difficulty/avg/horror-tension.mp3" },
   mentalist: { title: "Bass Trap (redoctopus)", src: "assets/audio/difficulty/redoctopus-bass-trap-648338.mp3" }
 };
 
 export const PLAYLISTS = {
-  menu: { tracks: [TRACKS.menuSuspense, TRACKS.menuHorror], shuffle: true },
+  menu: { tracks: [TRACKS.menuSuspense], loop: true },
   easy: { tracks: [TRACKS.easy], loop: true },
+  avg: { tracks: [TRACKS.avg], loop: true },
   mentalist: { tracks: [TRACKS.mentalist], loop: true }
 };
 
-// AVG has no supplied track. TEMPORARY FALLBACK: it uses the menu playlist instead of
-// borrowing another difficulty's track. Replace with { avg: "avg" } plus an `avg` playlist
-// once a licensed AVG track is added (see AUDIO_LICENSES.md).
-const CONTEXT_PLAYLIST = { menu: "menu", easy: "easy", avg: "menu", mentalist: "mentalist" };
-export const AVG_USES_FALLBACK = CONTEXT_PLAYLIST.avg !== "avg";
+const CONTEXT_PLAYLIST = { menu: "menu", easy: "easy", avg: "avg", mentalist: "mentalist" };
+export const AVG_USES_FALLBACK = false;
 
 const STORAGE_KEY = "dpt-music-muted";
 export const DEFAULT_VOLUME = 0.25;
@@ -229,7 +227,7 @@ function failTrack(gen, reason = "") {
 function contextsUsing(t) {
   return Object.entries(CONTEXT_PLAYLIST)
     .filter(([, id]) => PLAYLISTS[id]?.tracks.includes(t))
-    .map(([ctx, id]) => (ctx === "avg" && id !== "avg" ? "avg (temporary fallback)" : ctx));
+    .map(([ctx]) => ctx);
 }
 
 /**
@@ -276,7 +274,7 @@ export function getMusicDiagnostics() {
 // ---------- media events ----------
 
 function onEnded() {
-  // Looping playlists loop natively; this handles the alternating menu playlist.
+  // Looping playlists loop natively; this handles non-looping playlists if added later.
   track = null;
   if (document.hidden) pausedForHidden = true;
   sync();
@@ -389,7 +387,6 @@ export function initMusicControl() {
  */
 export function setMusicContext(next) {
   const resolved = Object.hasOwn(CONTEXT_PLAYLIST, next) ? next : "menu";
-  if (resolved === "avg" && context !== "avg") console.info("[music] AVG has no track yet: using the menu playlist as a temporary fallback.");
   context = resolved;
   sync();
 }

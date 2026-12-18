@@ -23,8 +23,9 @@ describe("difficulty configuration", () => {
     assert.deepEqual(DIFFICULTY_IDS, ["easy", "avg", "mentalist"]);
     const pick = (d) => [d.name, d.levels, d.lives, d.seconds];
     assert.deepEqual(pick(DIFFICULTIES.easy), ["EASY AS FUCK", 10, 3, 15]);
-    assert.deepEqual(pick(DIFFICULTIES.avg), ["AVG", 12, 3, 12]);
-    assert.deepEqual(pick(DIFFICULTIES.mentalist), ["MENTALIST", 15, 2, 10]);
+    assert.deepEqual(pick(DIFFICULTIES.avg), ["TOUGH LUCK", 12, 3, 12]);
+    assert.deepEqual(pick(DIFFICULTIES.mentalist), ["MENTALIST", 15, 2, 15]);
+    assert.deepEqual(DIFFICULTY_IDS.map((id) => DIFFICULTIES[id].points), [100, 150, 250]);
     assert.throws(() => getDifficulty("nightmare"));
   });
 

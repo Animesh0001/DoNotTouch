@@ -5,7 +5,7 @@ difficulties, or open a private room for 2–8 friends with real-time multiplaye
 and Socket.IO server generates every challenge, runs the clock and does all the scoring,
 both solo and in multiplayer, so players can't fake their results.
 
-- **Three difficulties:** EASY AS FUCK, AVG and MENTALIST. Each has its own level set, lives, timer and points.
+- **Three difficulties:** EASY AS FUCK, TOUGH LUCK and MENTALIST. Each has its own level set, lives, timer and points.
 - **Solo:** a run always starts at level 1. Levels you've reached unlock and can be replayed one at a time as practice.
 - **Multiplayer:** private rooms with 6-character codes, a lobby where the host picks the mode and difficulty, three game modes, reconnection and a winner screen.
 - **Frontend:** plain HTML, CSS and ES modules, with no framework or bundler, deployed as a static site.
@@ -16,13 +16,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together. See [AUD
 
 The configuration lives in `shared/difficulties.js`. The server is the only side that applies it.
 
-| | EASY AS FUCK | AVG | MENTALIST |
+| | EASY AS FUCK | TOUGH LUCK | MENTALIST |
 |---|---|---|---|
 | Levels | 10 | 12 | 15 |
 | Lives | 3 | 3 | 2 |
-| Time per level | 15 s | 12 s | 10 s |
+| Time per level | 15 s | 12 s | 15 s |
 | Points per correct answer | 100 | 150 | 250 |
-| Music | Vanity (damhall) | *menu playlist (temporary fallback)* | Bass Trap (redoctopus) |
+| Music | Vanity (damhall) | Horror Tension | Bass Trap (redoctopus) |
 
 Speed bonus: 10 points per second left on the clock. The Lightning Decoy level replaces it
 with a reaction bonus of up to 150 points.
@@ -44,7 +44,7 @@ with a reaction bonus of up to 150 points.
 | 9 | Restraint Test | Don't press anything |
 | 10 | Memory Flash | Repeat a 3-colour sequence |
 
-**AVG**: two-step reasoning, colour/word conflict, reverse instructions and short-term memory.
+**TOUGH LUCK**: two-step reasoning, colour/word conflict, reverse instructions and short-term memory.
 
 | # | Level | Mechanic |
 |---|---|---|
@@ -220,10 +220,10 @@ If the Vercel domain changes, update `CORS_ORIGINS` on Render.
 
 ## Audio
 
-- **Music** (`js/music.js`) uses a single `Audio` element for the whole page. The menu plays a two-track playlist that alternates without repeating a track back to back. A match switches to the difficulty's track when the countdown starts. The results screen keeps the gameplay track until you leave, and going back to the menu returns to the playlist. Switches fade out first, so two tracks never play together. The default volume is 25%, and the mute setting persists (`dpt-music-muted`).
+- **Music** (`js/music.js`) uses a single persistent `Audio` element. The menu loops Suspense Tension Background; Easy, TOUGH LUCK, and Mentalist each loop their dedicated track. A match switches to the selected difficulty when gameplay starts, and returning to the menu switches back. Switches fade out first, so two tracks never play together. The default volume is 25%, and the mute setting persists (`dpt-music-muted`). A first valid interaction unlocks playback if autoplay is blocked.
 - **Sound effects** (`js/sfx.js`) are separate: they use Web Audio and have their own toggle (`dpt-sfx-muted`).
-- **Missing files:** the two menu tracks are not in the repo yet. See `assets/audio/menu/README.txt` and [AUDIO_LICENSES.md](AUDIO_LICENSES.md). AVG has no track of its own, so it plays the menu playlist as a documented temporary fallback (`AVG_USES_FALLBACK` in `js/music.js`).
-- **Diagnosing silence:** open the browser console and look for `[music] MISSING FILE: …` warnings. Each one names the exact path, what the server answered and which screens are affected. Vercel answers a missing file with the HTML page (`200 text/html`) instead of a 404, so check the Content-Type, not just the status: `curl -I https://<site>/assets/audio/menu/horror-tension.mp3` must show `audio/mpeg`.
+- **Missing files:** `assets/audio/menu/suspense-tension-background.mp3` and `assets/audio/difficulty/avg/horror-tension.mp3` must be supplied. See `assets/audio/menu/README.txt` and [AUDIO_LICENSES.md](AUDIO_LICENSES.md). The dedicated assignments are configured, but those two contexts remain silent until their actual MP3s are added.
+- **Diagnosing silence:** open the browser console and look for `[music] MISSING FILE: …` warnings. Each one names the exact path, what the server answered and which screens are affected. Vercel answers a missing file with the HTML page (`200 text/html`) instead of a 404, so check the Content-Type, not just the status: each supplied MP3 must return `audio/mpeg` at its configured path.
 
 ## Known limitations
 

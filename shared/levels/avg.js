@@ -1,4 +1,4 @@
-// AVG — 12 levels, 3 lives, 12 s per level (see shared/difficulties.js).
+// TOUGH LUCK — 12 levels, 3 lives, 12 s per level (see shared/difficulties.js).
 // Two-step reasoning, colour/word conflict, reverse instructions, short-term memory,
 // misleading cues and basic patterns.
 
